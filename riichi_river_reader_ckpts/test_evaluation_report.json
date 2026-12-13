@@ -1,0 +1,49 @@
+{
+  "loss": 0.7952842296442179,
+  "tenpai_bce": 0.33908748783305753,
+  "wait_bce": 0.22809837024493756,
+  "overall_tenpai_auc": 0.918963860239034,
+  "meld_tenpai_auc": 0.8596068301006377,
+  "wait_roc_auc": 0.7593009341812983,
+  "wait_pr_auc": 0.18326965512646592,
+  "wait_base_rate": 0.07204333333333333,
+  "wait_naive_bce": 0.2588926321793927,
+  "calibration": [
+    {
+      "bucket": "0%~2%",
+      "count": 5894396,
+      "pred_mean_pct": 0.6,
+      "true_mean_pct": 0.65
+    },
+    {
+      "bucket": "2%~5%",
+      "count": 3877028,
+      "pred_mean_pct": 3.44,
+      "true_mean_pct": 3.52
+    },
+    {
+      "bucket": "5%~10%",
+      "count": 5994314,
+      "pred_mean_pct": 7.47,
+      "true_mean_pct": 7.52
+    },
+    {
+      "bucket": "10%~15%",
+      "count": 3756271,
+      "pred_mean_pct": 12.18,
+      "true_mean_pct": 12.17
+    },
+    {
+      "bucket": "15%~25%",
+      "count": 2171778,
+      "pred_mean_pct": 18.48,
+      "true_mean_pct": 18.29
+    },
+    {
+      "bucket": "25%~100%",
+      "count": 387918,
+      "pred_mean_pct": 30.86,
+      "true_mean_pct": 29.45
+    }
+  ]
+}

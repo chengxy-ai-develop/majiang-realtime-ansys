@@ -1,0 +1,13 @@
+opencv-python
+numpy
+pillow
+requests
+# HUD 与离线识图共用。Windows 无 CUDA 时用 DirectML（与 onnxruntime 包互斥，不要同时装）。
+onnxruntime-directml
+# Python 3.13 上 rapidocr-onnxruntime 最高 1.2.x（1.3.20 要求 <3.13）
+rapidocr-onnxruntime
+# riichi_tactical_hud 额外依赖
+PySide6>=6.6.0
+mss>=9.0.1
+pynput>=1.7.6
+psutil>=5.9.8

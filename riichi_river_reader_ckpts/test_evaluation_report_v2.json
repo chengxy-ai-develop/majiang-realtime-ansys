@@ -1,0 +1,21 @@
+{
+  "loss": 0.6611114369695257,
+  "loss_tenpai": 0.2123596455016117,
+  "loss_wait": 0.2243758957731728,
+  "tenpai_auc_all": 0.9475429225192897,
+  "tenpai_brier_all": 0.06340723236449737,
+  "tenpai_auc_menzen_dama": 0.826906971414658,
+  "tenpai_auc_open_meld": 0.8356871911471437,
+  "tenpai_ece_10bin": 0.0011178406549161156,
+  "wait_auc_menzen_dama": 0.7258606545868753,
+  "wait_auc_open_meld": 0.7816818745057127,
+  "wait_auc_riichi": 0.7248722875363258,
+  "wait_auc_all": 0.7512104298450857,
+  "wait_top3_hit_rate": 0.4414172004253296,
+  "wait_top5_hit_rate": 0.6026703602722003,
+  "test_total_samples": 3584525,
+  "test_non_furiten_tenpai_samples": 755179,
+  "gpu": "Tesla T4",
+  "params_m": 5.15,
+  "train_total_minutes": 538.3
+}

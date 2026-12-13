@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+debug.log
+vision_config.json
+.DS_Store
+snapshots/
+
+# 权重不进 git。用 download_weights.py 从 GitHub Release 或 Hugging Face 拉取。
+*.onnx
+*.pt
