@@ -40,5 +40,5 @@ pip install -r requirements.txt
 - **收藏复盘快照**：点击「收藏复盘快照」自动将原图、YOLO 检测图与完整 JSON 报告归档至 `snapshots/` 目录
 
 ### 4. V3 实验模型（可选）
-- 将导出的 `decision_v3_stage1.onnx`、`decision_v3_stage1_ext3k.onnx` 或 `decision_v3_stage1_smoke.onnx` 放入本目录后，HUD 会按 **V3 优先、V2 回退、无权重 Mock** 自动识别加载，也可通过「加载 V2/V3 模型」手动切换。
+- 将导出的 `decision_v3_stage1.onnx`、`decision_v3_stage1_ext3k.onnx`、`decision_v3_stage1_ext3k_frozen.onnx` 或 `decision_v3_stage1_smoke.onnx` 放入本目录后，HUD 会按 **V3 优先、V2 回退、无权重 Mock** 自动识别加载，也可通过「加载 V2/V3 模型」手动切换。
 - V3 模式下会额外展示 37 维切牌推荐概率与手牌卡片标注（Stage 1 的 Q/分数头尚未训练，当前仅作占位展示）。详见 `../docs/V3_HUD_INTEGRATION.md`。

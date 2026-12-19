@@ -43,6 +43,29 @@
   2. 提高读牌河辅助损失权重（`--w-tenpai 1.0 --w-wait 2.0`，对齐 V2 原始训练），并同时监控策略头；
   3. 始终在相同 test 上计算 V2 同测试基线；触发 wait Top-5 回退时回滚到冻结编码器的最优检查点。
 
+### 2.2 补充实验：编码器全程冻结（读取河保护）
+
+为验证回退来源，追加了一次 **`--epochs 2 --freeze-opp-epochs 2`** 的 3k 实验（其余配置不变，检查点目录 `/content/ckpt_v3_ext3k_frozen`，训练 17.27 min）：
+
+| 指标（139,411 test） | V2 同测试基线 | V3 扩展（冻结 1 + 解冻 1） | V3 扩展（全程冻结 2） |
+|---|---:|---:|---:|
+| Top-1 切牌准确率 | — | **69.9278%** | 68.0441% |
+| Top-3 切牌准确率 | — | **94.9495%** | 93.6971% |
+| 赤 5 Top-1 | — | **51.9897%** | 46.2131% |
+| opp_riichi Top-1 | — | **67.9141%** | 60.2240% |
+| near_tenpai Top-1 | — | **76.4748%** | 75.3859% |
+| tenpai AUC | 0.9637044 | 0.9631725 | **0.9637046** |
+| wait Top-3 | 43.2369% | 42.0767% | **43.2352%** |
+| wait Top-5 | 59.1422% | 58.0285% | **59.1387%** |
+| illegal rate | 0 | 0 | 0 |
+
+- **全程冻结**时读牌河三个指标与 V2 同测试基线几乎逐位一致（AUC +2e-7、Top-3 −0.0017 pp、Top-5 −0.0035 pp），说明回退确实来自第 2 个 Epoch 解冻编码器。
+- 全程冻结时验证集策略 Top-1 68.50%（Epoch 1 67.211% → Epoch 2 68.50%），低于解冻后的 70.228%；也就是 **用约 1.9 pp Top-1 换取读牌河与 V2 持平**。
+- 对 HUD 的两个候选：
+  - **策略优先**：`decision_v3_stage1_ext3k.onnx`（69.93% Top-1；读牌河比 V2 低约 1.1 pp）。
+  - **读牌河保真优先**：`decision_v3_stage1_ext3k_frozen.onnx`（读牌河 = V2 同测试；Top-1 68.04%）。
+- 正式 15k 建议：先冻结编码器 2–3 个 Epoch 把策略头练起来，再以 `--opp-lr-scale 0.02~0.03` 解冻 1 个 Epoch，并把 `--w-tenpai 1.0 --w-wait 2.0` 调回 V2 原始强度；按验证集同时约束 policy 与 read-river，最终选择两者都不低于 V2 基线的检查点。
+
 ## 3. 训练曲线
 
 | Epoch | 时间 | 阶段 | val loss | Top-1 | Top-3 | tenpai AUC | wait Top-3 | wait Top-5 | aka5 Top-1 | opp_riichi Top-1 |
@@ -86,8 +109,11 @@ smoke 的 V2 同测试基线 wait Top-5 为 58.7710%；3k 扩展的 V2 同测试
 - `_artifacts/v3_ext3k/ckpt_v3_ext3k/train_summary_v3_stage1.json`
 - `_artifacts/v3_ext3k/ckpt_v3_ext3k/onnx_parity_ext3k.json`
 - `_artifacts/v3_ext3k/shards_v3_ext3k/meta_v3.json`
+- `_artifacts/v3_ext3k_frozen/ckpt_v3_ext3k_frozen/best_v3_stage1.pt`、`decision_v3_stage1_ext3k_frozen.onnx`、`test_eval_v3_ext3k_frozen.json`、`train_summary_v3_stage1.json`、`onnx_parity_ext3k_frozen.json`（全程冻结补充实验；ONNX 41.452 MB，B1 最大误差 1.14e-5、B3 最大误差 2.67e-5，CPU B1 12.74 ms）
 - `riichi_tactical_hud/decision_v3_stage1_ext3k.onnx`（本地 HUD 测试副本，`*.onnx` 被 gitignore）
+- `riichi_tactical_hud/decision_v3_stage1_ext3k_frozen.onnx`（读牌河保真候选，本地 HUD 测试副本）
 - 原始压缩包：`_artifacts/v3_ext3k/v3_ext3k_artifacts.zip`（76.19 MB）
+- 原始压缩包：`_artifacts/v3_ext3k_frozen/v3_ext3k_frozen_artifacts.zip`（76.23 MB）
 
 > Colab 运行期间收到 inactivity disconnect 提示；点击 Reconnect 后原会话恢复，`/content` 中分片、检查点、日志均保留，训练实际已完整结束。产物经临时文件托管下载到本地。
 

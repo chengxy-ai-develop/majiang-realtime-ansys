@@ -623,6 +623,7 @@ class TacticalHudWindow(QMainWindow):
         risk_candidates = [
             APP_DIR / "decision_v3_stage1.onnx",
             APP_DIR / "decision_v3_stage1_ext3k.onnx",
+            APP_DIR / "decision_v3_stage1_ext3k_frozen.onnx",
             APP_DIR / "decision_v3_stage1_smoke.onnx",
             APP_DIR / "river_reader_static_v2.onnx",
         ]
