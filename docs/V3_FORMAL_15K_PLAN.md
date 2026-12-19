@@ -143,7 +143,14 @@ python training/eval_v3.py \
   --max-samples 0 \
   --out-json /content/ckpt_v3_15k/test_eval_v3_15k_ep1_frozen.json
 ```
-> 提示：由于 `best_ep1_frozen.pt` 的 `opp_encoder` 权重未做任何梯度更新，它在全量 test 上的 `tenpai_auc_all`、`wait_top3_hit_rate`、`wait_top5_hit_rate` 等价于同测试 V2 基线（3k 实测误差 ≤0.0035 pp）；如需要严格独立 V2 报告，仍可按 3k 方式用 `best_river_reader_static_v2.pt` 另跑一次全量 test 基线核验。
+> 提示：由于 `best_ep1_frozen.pt` 的 `opp_encoder` 权重未做任何梯度更新，它在全量 test 上的 `tenpai_auc_all`、`wait_top3_hit_rate`、`wait_top5_hit_rate` 等价于同测试 V2 基线（3k 实测误差 ≤0.0035 pp）；如需要严格独立 V2 报告，可直接运行新增的独立评估脚本（`training/eval_v2_baseline_v3test.py`，已在真实 fixture 上验证）：
+> ```bash
+> python training/eval_v2_baseline_v3test.py \
+>   --v2-ckpt /content/best_river_reader_static_v2.pt \
+>   --data-dir /content/shards_v3_formal15k --split test \
+>   --batch-size 2048 --max-samples 0 \
+>   --out-json /content/ckpt_v3_15k/v2_baseline_15k_test.json
+> ```
 
 **Step 5：通过验收门槛后导出正式 ONNX 并做 parity 校验**
 ```bash
