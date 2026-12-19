@@ -146,6 +146,24 @@ python -u training/export_v3_onnx.py --ckpt /content/ckpt_v3_15k/best_v3_stage1.
 
 ---
 
+## 3.5 黑屏 / 息屏运行的前置条件（用户不想开屏时）
+
+可以只关闭显示器，但 **Windows 不能进入登录锁屏，也不能睡眠**；只有“显示器黑屏 + 会话保持登录”时 CUA 窗口级自动化才通常可用（仍需实测一次）。
+
+1. 设置 → 账户 → 登录选项 → “如果离开，Windows 应何时要求重新登录？”= **从不**；关闭动态锁。
+2. 设置 → 系统 → 电源和电池 → 屏幕和睡眠：**接通电源时睡眠 = 从不**；屏幕可设为 1–5 分钟后关闭（只要不触发锁定）。
+3. 设置 → 个性化 → 锁屏界面 → 屏幕保护程序：关闭，或取消“恢复时显示登录屏幕”。
+4. 可选（管理员 PowerShell）：
+   ```powershell
+   powercfg /change monitor-timeout-ac 1
+   powercfg /change standby-timeout-ac 0
+   powercfg /change hibernate-timeout-ac 0
+   ```
+5. 用显示器电源键关闭显示器，不要用 `Win+L`。笔记本不要合盖（合盖默认睡眠；如必须，设为“接通电源合盖时不采取操作”并注意散热）。
+6. 若组策略/公司 MDM 强制锁屏，以上可能被覆盖，只能由用户解锁；不要尝试绕过登录。
+7. 实测：屏幕黑后让助手读取一次 Colab 输出/写一个无害单元格；若 CUA 仍能读窗口且输出前进即可。若出现 `FOREGROUND_DENIED`、日志停在旧进度，多半是进了锁屏；此时停止 UI 操作并请用户解锁。Colab 服务端任务可继续，解锁后先 Reconnect。
+8. 仍建议长任务启用分片/epoch 断点与临时归档，防止锁屏或断连丢进度。
+
 ## 4. 重启时注意 / 教训
 
 - **Colab 长时间无交互会断连**：3k 与 15k 运行中均出现过；Reconnect 后 `/content` 与训练结果都保留过。15k 时页面曾卡在 “Connecting / Resuming execution”，但输出仍在更新直至完成；不要急着重启 session，先等/看输出是否前进。若出现 “Runtime disconnected” 对话框，先点 **Reconnect**，不要先 reload。
