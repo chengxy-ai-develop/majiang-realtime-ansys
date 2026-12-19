@@ -2,7 +2,7 @@
 
 > 更新时间：2026-12-20 00:35（Asia/Shanghai）
 > **当前状态：按用户要求停止在“15,000 场数据提取完成”节点；Colab runtime 已删除，Goal 已暂停，尚未开始 15k 正式训练。**
-> 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。最新提交见 `git log`。
+> 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。最新提交：`572544c`（docs(v3): record completed 15k extraction and resume handoff；含本手册）。
 
 ---
 
