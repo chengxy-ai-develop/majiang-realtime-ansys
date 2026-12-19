@@ -14,7 +14,7 @@
 - Stage 1 训练、评估、ONNX 导出脚本与 13 项本地/Colab CPU 单元测试；
 - Colab T4 High-RAM smoke：1,000 场完整半庄 → 482,088 条决策样本 → 2 Epoch 训练 → 测试集评估 → ONNX 导出与 parity。
 
-本轮**未**包含：Stage 2 IQL、Stage 3 PPO、点数/本场/供托 OCR、T6 HUD V3 集成（均按 D5 延后）。
+Wave 1 **未**包含：Stage 2 IQL、Stage 3 PPO、点数/本场/供托 OCR（均按 D5 延后）。T6 HUD V3 集成在 smoke 完成后以提交 `88d1bf9` 落地，见 [`V3_HUD_INTEGRATION.md`](V3_HUD_INTEGRATION.md)。
 
 ## 2. 正确性与兼容性验证
 
@@ -36,7 +36,14 @@ pytest -q tests/
 - 加载到 `RiichiDecisionNetV3.opp_encoder` 后，与独立 `RiverReaderNetV2` 在随机输入上的 `aux_tenpai` / `aux_wait` 最大绝对误差均为 `0.0`；
 - Colab 训练启动日志：`已热加载 V2 编码器权重: /content/best_river_reader_static_v2.pt | missing=0`。
 
-### 2.3 单场真实牌谱端到端（本地 fixture）
+### 2.3 T6 HUD 接入验证（本地 CPU，真实 ONNX）
+
+- `tests/test_hud_v3_integration.py` 新增后全套测试 **22 passed**（含 fake session 的 V2/V3/Mock 自动识别、乱序输出名映射、masked softmax、普通 5/赤 5/重复牌映射、`min(q1,q2)`、异常 shape 报错、V2/Mock 兼容、暗杠拆分同源、`main_hud.py` 编译）。
+- 使用真实 `decision_v3_stage1_smoke.onnx` 通过 `RiskAnalysisEngine` 实跑：`model_version=v3`、`V3-CPU`、单帧推理 `v3_ms≈32.6 ms`（含牌效总 42.5 ms），`recommend_v3` 返回 3 个合法动作、概率和为 1、非法动作概率为 0。
+- 使用真实 `river_reader_static_v2.onnx` 对照：`model_version=v2`、`V2-CPU`、单帧总 19.5 ms，旧 `recommend_safe/balanced` 正常；Mock 路径仍保持。
+- 真实界面联调仍需放入 16:9 雀魂截图运行 `main_hud.py`（当前环境无显示器/PySide6 完整运行条件；仅做编译与逻辑级验证）。
+
+### 2.4 单场真实牌谱端到端（本地 fixture）
 
 `tests/fixtures/sample_game.mjai.json`（2026 天凤凤凰桌真实半庄，755 个 dahai、14 局、含立直/赤宝/流局）：
 
@@ -188,6 +195,6 @@ python -u training/export_v3_onnx.py \
 
 1. **正式 Stage 1 数据**：15,000 场完整半庄（约 7M–9M 决策步），建议先 `--years 2026,2025,2024 --sample-percent 10` 或按 2026→2025 顺序补足；按 smoke 速度预计提取约 2 小时。注意提取端按整个 tar 包做断点边界，单 tar 中断需清理残留后重跑。
 2. **正式训练**：以真实 V2 checkpoint 热启，3–5 个 Epoch 起步（smoke 速度估算 15k 场约 1.2–1.5 h/Epoch，需分 2 次 T4 会话）；监控 wait Top-5 / tenpai AUC，不达标则调高 `w_tenpai/w_wait` 或平衡赤 5 样本。
-3. **T6 HUD 集成**：在 `risk_engine.py` 自动识别 V3 ONNX、统一 `split_meld_tiles_approx`、在 `main_hud.py` 展示 Top-3 推荐 / Q 值；需用真实游戏截图做 V3 推理闭环。
+3. **T6 HUD 集成**：已在提交 `88d1bf9` 完成（V2/V3/Mock 自动识别、统一 `split_meld_tiles_approx`、Top-3 推荐/ΔQ 展示，`tests/test_hud_v3_integration.py` 覆盖）；仍需用真实雀魂 16:9 截图做 V3 推理与界面联调。
 4. **Stage 0 OCR**：点数/本场/供托 ROI 标定与手改；当前 V3 支持 `score_valid=0` 平场回退，不阻塞训练。
 5. **Stage 2 / 3**：待 Stage 1 正式指标与 HUD 闭环后推进；IQL 需先补齐连续 `s'` 轨迹与独立评测（FQE / 模拟器同牌山镜像对局）。
