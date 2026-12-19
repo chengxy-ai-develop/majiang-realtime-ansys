@@ -116,6 +116,7 @@ smoke 的 V2 同测试基线 wait Top-5 为 58.7710%；3k 扩展的 V2 同测试
 - 原始压缩包：`_artifacts/v3_ext3k_frozen/v3_ext3k_frozen_artifacts.zip`（76.23 MB）
 
 > Colab 运行期间收到 inactivity disconnect 提示；点击 Reconnect 后原会话恢复，`/content` 中分片、检查点、日志均保留，训练实际已完整结束。产物经临时文件托管下载到本地。
+> 两个模型的结果与产物均已保存并校验后，已执行 **Runtime → Disconnect and delete runtime**；账户显示 0 active sessions，Compute Units 不再扣减。
 
 ## 7. 下一步
 
