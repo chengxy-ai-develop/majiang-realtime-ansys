@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 debug.log
 vision_config.json
 .DS_Store
