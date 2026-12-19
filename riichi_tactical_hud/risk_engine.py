@@ -1,8 +1,9 @@
 """
-RiverReaderNet V2 纯静态读牌河推理引擎 + 综合放铳分析与切牌建议生成器。
-- 特征构建 100% 对齐阶段一/阶段二训练张量规格（支持 Batch=3 一次性评估下家/对家/上家）。
-- 当 river_reader_static_v2.onnx 尚未下载时，自动切换为内置启发式 Mock 引擎，
-  确保在等待 Colab 训练期间即可完整调试与体验桌面 HUD。
+读牌河与决策模型推理引擎（支持 RiverReaderNet V2 / DecisionNet V3 / Mock 自动识别）+ 综合放铳分析与切牌建议生成器。
+- V2 特征构建 100% 对齐阶段一/阶段二训练张量规格（支持 Batch=3 一次性评估下家/对家/上家）。
+- V3 特征构建直接复用 obs_spec_v3.build_v3_observation（8 输入 / 7 输出，37 维切牌策略 + 辅助听牌/待牌头）。
+- 副露拆分统一复用 obs_spec_v3.split_meld_tiles_approx，确保训练与 HUD 100% 同源无漂移。
+- 当 ONNX 权重尚未到位时，自动切换为内置启发式 Mock 引擎，确保可完整调试与体验桌面 HUD。
 """
 import math
 import time
@@ -12,6 +13,17 @@ from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 import onnxruntime as ort
 
+from obs_spec_v3 import (
+    ACTION_DIM,
+    ACTION_ID_TO_TILE_ID,
+    ACTION_IS_AKA,
+    ACTION_NAMES,
+    ONNX_INPUT_NAMES,
+    ONNX_OUTPUT_NAMES,
+    build_v3_observation,
+    split_meld_tiles_approx,
+    token_to_action_id,
+)
 from tile_utils import (
     TILE_ID_TO_STR,
     WIND_CN_TO_ID,
@@ -22,60 +34,58 @@ from tile_utils import (
     parse_tile_token,
     tile_label_cn,
 )
-from vision_engine import select_ort_providers
+
+try:
+    from vision_engine import select_ort_providers
+except ImportError:
+    def select_ort_providers() -> Tuple[List[str], str]:
+        avail = ort.get_available_providers()
+        if "CUDAExecutionProvider" in avail:
+            return ["CUDAExecutionProvider", "CPUExecutionProvider"], "CUDA"
+        if "DmlExecutionProvider" in avail:
+            return ["DmlExecutionProvider", "CPUExecutionProvider"], "DirectML"
+        return ["CPUExecutionProvider"], "CPU"
 
 MAX_RIVER_LEN = 24
 OPP_SEATS = ["right", "top", "left"]
 SEAT_CN = {"bottom": "自家", "right": "下家", "top": "对家", "left": "上家"}
+
+_V3_EXPECTED_INPUT_SHAPES: Dict[str, Tuple[int, ...]] = {
+    "self_planes": (1, 9, 34),
+    "action_feats": (1, 37, 6),
+    "legal_mask": (1, 37),
+    "opp_river_tiles": (1, 3, 24),
+    "opp_river_meta": (1, 3, 24, 4),
+    "opp_tile_planes": (1, 3, 12, 34),
+    "opp_global_feats": (1, 3, 16),
+    "table_global_feats": (1, 25),
+}
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(x, -30.0, 30.0)))
 
 
-def _split_meld_tiles_approx(meld_tokens: List[str]) -> Tuple[List[int], List[int], int, int]:
-    """
-    将静态截图识别出的副露明牌近似拆分为：顺子吃牌计数(34)、刻杠计数(34)、顺子组数、刻杠组数。
-    """
-    cnt = [0] * 34
-    for tok in meld_tokens:
-        tid, _, _ = parse_tile_token(tok)
-        if tid >= 0:
-            cnt[tid] += 1
+def _masked_softmax(logits: np.ndarray, legal_mask: np.ndarray) -> np.ndarray:
+    """对合法动作做数值稳定的 masked softmax，非法动作概率严格为 0.0。"""
+    logits_f64 = np.asarray(logits, dtype=np.float64).reshape(-1)
+    mask = np.asarray(legal_mask, dtype=np.float32).reshape(-1) > 0.5
+    probs = np.zeros_like(logits_f64, dtype=np.float64)
+    if not np.any(mask):
+        return probs.astype(np.float32)
+    legal_logits = logits_f64[mask]
+    max_l = float(np.max(legal_logits))
+    exps = np.exp(np.clip(legal_logits - max_l, -60.0, 0.0))
+    total = float(np.sum(exps))
+    if total > 0.0 and math.isfinite(total):
+        probs[mask] = exps / total
+    else:
+        probs[mask] = 1.0 / float(np.sum(mask))
+    return probs.astype(np.float32)
 
-    meld_chi = [0] * 34
-    meld_ponkan = [0] * 34
-    chi_cnt = 0
-    ponkan_cnt = 0
 
-    rem = list(cnt)
-    # 1. 先提取刻子/杠子（相同牌 >= 3 张）
-    for t in range(34):
-        if rem[t] >= 3:
-            take = min(4, rem[t])
-            meld_ponkan[t] += take
-            rem[t] -= take
-            ponkan_cnt += 1
-
-    # 2. 再提取数牌顺子
-    for s in range(3):
-        base = s * 9
-        for i in range(7):
-            while rem[base + i] >= 1 and rem[base + i + 1] >= 1 and rem[base + i + 2] >= 1:
-                meld_chi[base + i] += 1
-                meld_chi[base + i + 1] += 1
-                meld_chi[base + i + 2] += 1
-                rem[base + i] -= 1
-                rem[base + i + 1] -= 1
-                rem[base + i + 2] -= 1
-                chi_cnt += 1
-
-    # 3. 残余零散牌（如暗杠/漏检）归入刻杠区
-    for t in range(34):
-        if rem[t] > 0:
-            meld_ponkan[t] += rem[t]
-
-    return meld_chi, meld_ponkan, chi_cnt, ponkan_cnt
+# 统一复用 obs_spec_v3.split_meld_tiles_approx，保证暗杠（2 张可见）等边界与训练端完全一致
+_split_meld_tiles_approx = split_meld_tiles_approx
 
 
 def build_v2_batch_features(state: dict) -> Tuple[Dict[str, np.ndarray], Dict[str, dict], List[int]]:
@@ -280,9 +290,12 @@ def build_v2_batch_features(state: dict) -> Tuple[Dict[str, np.ndarray], Dict[st
 class RiskAnalysisEngine:
     def __init__(self, v2_onnx_path: Optional[str] = None):
         self.sess: Optional[ort.InferenceSession] = None
-        self.backend_name = "Mock(等待V2权重)"
+        self.model_version: str = "mock"
+        self.backend_name = "Mock(等待权重)"
         self.is_mock = True
         self.onnx_path = ""
+        self._input_names: Tuple[str, ...] = ()
+        self._output_names: Tuple[str, ...] = ()
         if v2_onnx_path and Path(v2_onnx_path).exists():
             self.load_model(v2_onnx_path)
 
@@ -293,15 +306,145 @@ class RiskAnalysisEngine:
         providers, bname = select_ort_providers()
         sess_opts = ort.SessionOptions()
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self.sess = ort.InferenceSession(str(p), sess_options=sess_opts, providers=providers)
-        self.backend_name = f"V2-{bname}"
+        sess = ort.InferenceSession(str(p), sess_options=sess_opts, providers=providers)
+        in_names = tuple(inp.name for inp in sess.get_inputs())
+        out_names = tuple(out.name for out in sess.get_outputs())
+        in_set = set(in_names)
+        out_set = set(out_names)
+
+        if "self_planes" in in_set:
+            missing_in = [n for n in ONNX_INPUT_NAMES if n not in in_set]
+            if missing_in:
+                raise ValueError(
+                    f"V3 ONNX 输入不完整，缺少: {missing_in}（实际输入: {list(in_names)}）"
+                )
+            missing_out = [n for n in ONNX_OUTPUT_NAMES if n not in out_set]
+            if missing_out:
+                raise ValueError(
+                    f"V3 ONNX 输出不完整，缺少: {missing_out}（实际输出: {list(out_names)}）"
+                )
+            model_version = "v3"
+            backend_name = f"V3-{bname}"
+        elif "river_tiles" in in_set:
+            model_version = "v2"
+            backend_name = f"V2-{bname}"
+        else:
+            raise ValueError(
+                f"无法识别 ONNX 模型输入签名: {list(in_names)}（期望包含 'self_planes' (V3) 或 'river_tiles' (V2)）"
+            )
+
+        self.sess = sess
+        self.model_version = model_version
+        self.backend_name = backend_name
         self.is_mock = False
         self.onnx_path = str(p)
+        self._input_names = in_names
+        self._output_names = out_names
         return True
+
+    def _run_v3(self, state: dict) -> Tuple[np.ndarray, np.ndarray, dict]:
+        obs = build_v3_observation(state)
+        v3_inputs: Dict[str, np.ndarray] = {}
+        for name in ONNX_INPUT_NAMES:
+            arr = np.expand_dims(obs[name], axis=0)
+            expected = _V3_EXPECTED_INPUT_SHAPES[name]
+            if tuple(arr.shape) != expected:
+                raise ValueError(
+                    f"V3 输入张量 '{name}' 形状异常: 期望 {expected}，实际 {tuple(arr.shape)}"
+                )
+            v3_inputs[name] = arr
+
+        try:
+            raw_outputs = self.sess.run(None, v3_inputs)
+        except Exception as e:
+            raise RuntimeError(f"V3 ONNX 推理失败（请检查模型输入批次/形状）: {e}") from e
+
+        if len(raw_outputs) != len(self._output_names):
+            raise ValueError(
+                f"V3 ONNX 输出数量异常: 期望 {len(self._output_names)}，实际 {len(raw_outputs)}"
+            )
+
+        out_map = {
+            name: np.asarray(val, dtype=np.float32)
+            for name, val in zip(self._output_names, raw_outputs)
+        }
+
+        def _extract_1d(key: str, expected_size: int) -> np.ndarray:
+            arr = out_map[key]
+            if arr.ndim == 2 and arr.shape[0] != 1:
+                raise ValueError(
+                    f"V3 输出 '{key}' 批次维度异常: 期望 B=1，实际 {tuple(arr.shape)}"
+                )
+            if arr.size != expected_size:
+                raise ValueError(
+                    f"V3 输出 '{key}' 形状异常: 期望元素数 {expected_size}，实际 {tuple(arr.shape)}"
+                )
+            return arr.reshape(expected_size)
+
+        policy_logits = _extract_1d("policy_logits", ACTION_DIM)
+        q1 = _extract_1d("q1", ACTION_DIM)
+        q2 = _extract_1d("q2", ACTION_DIM)
+        v_arr = _extract_1d("v", 1)
+        aux_score_arr = _extract_1d("aux_score", 1)
+        aux_tenpai = _extract_1d("aux_tenpai", 3)
+
+        aux_wait_raw = out_map["aux_wait"]
+        if aux_wait_raw.ndim >= 3 and aux_wait_raw.shape[0] != 1:
+            raise ValueError(
+                f"V3 输出 'aux_wait' 批次维度异常: 期望 B=1，实际 {tuple(aux_wait_raw.shape)}"
+            )
+        if aux_wait_raw.size != 3 * 34:
+            raise ValueError(
+                f"V3 输出 'aux_wait' 形状异常: 期望 (1, 3, 34)，实际 {tuple(aux_wait_raw.shape)}"
+            )
+        aux_wait = aux_wait_raw.reshape(3, 34)
+
+        legal_mask = obs["legal_mask"].reshape(ACTION_DIM)
+        probs = _masked_softmax(policy_logits, legal_mask)
+        q_min = np.minimum(q1, q2)
+
+        legal_indices = [aid for aid in range(ACTION_DIM) if legal_mask[aid] > 0.5]
+        max_legal_q = float(np.max(q_min[legal_indices])) if legal_indices else 0.0
+        delta_q = np.zeros(ACTION_DIM, dtype=np.float32)
+        for aid in legal_indices:
+            delta_q[aid] = float(q_min[aid]) - max_legal_q
+
+        ranked_legal = sorted(legal_indices, key=lambda aid: (-float(probs[aid]), aid))
+        top1_action_id = ranked_legal[0] if ranked_legal else -1
+
+        recommend_v3 = []
+        for aid in ranked_legal[:3]:
+            tok = ACTION_NAMES[aid]
+            recommend_v3.append({
+                "action_id": int(aid),
+                "tile_id": int(ACTION_ID_TO_TILE_ID[aid]),
+                "token": tok,
+                "tile_cn": tile_label_cn(tok),
+                "prob": float(probs[aid]),
+                "prob_pct": round(float(probs[aid]) * 100.0, 1),
+                "q": float(q_min[aid]),
+                "delta_q": float(delta_q[aid]),
+                "is_aka": bool(ACTION_IS_AKA[aid]),
+            })
+
+        tenpai_probs = _sigmoid(aux_tenpai).reshape(3)
+        wait_probs = _sigmoid(aux_wait).reshape(3, 34)
+
+        v3_info = {
+            "probs": probs,
+            "q_min": q_min,
+            "delta_q": delta_q,
+            "legal_mask": legal_mask,
+            "recommend_v3": recommend_v3,
+            "top1_action_id": top1_action_id,
+            "v3_value": float(v_arr[0]),
+            "v3_aux_score": float(aux_score_arr[0]),
+        }
+        return tenpai_probs, wait_probs, v3_info
 
     def _mock_predict(self, inputs: Dict[str, np.ndarray], opp_meta: Dict[str, dict], tot_vis: List[int]):
         """
-        当 river_reader_static_v2.onnx 尚未到位时的轻量化规则估算器（仅用于界面联调演示）。
+        当 ONNX 权重尚未到位时的轻量化规则估算器（仅用于界面联调演示）。
         """
         tenpai_probs = np.zeros(3, dtype=np.float32)
         wait_probs = np.zeros((3, 34), dtype=np.float32)
@@ -337,14 +480,22 @@ class RiskAnalysisEngine:
         t0 = time.perf_counter()
         inputs, opp_meta, tot_vis = build_v2_batch_features(state)
 
+        v2_ms = 0.0
+        v3_ms = 0.0
+        v3_info: Optional[dict] = None
+
         t_inf0 = time.perf_counter()
-        if self.sess is not None:
+        if self.sess is not None and self.model_version == "v3":
+            tenpai_probs, wait_probs, v3_info = self._run_v3(state)
+            v3_ms = (time.perf_counter() - t_inf0) * 1000.0
+        elif self.sess is not None and self.model_version == "v2":
             t_logit, w_logits = self.sess.run(None, inputs)
             tenpai_probs = _sigmoid(np.asarray(t_logit, dtype=np.float32)).reshape(3)
             wait_probs = _sigmoid(np.asarray(w_logits, dtype=np.float32)).reshape(3, 34)
+            v2_ms = (time.perf_counter() - t_inf0) * 1000.0
         else:
             tenpai_probs, wait_probs = self._mock_predict(inputs, opp_meta, tot_vis)
-        v2_ms = (time.perf_counter() - t_inf0) * 1000.0
+            v2_ms = (time.perf_counter() - t_inf0) * 1000.0
 
         # 现物硬置 0 & 计算综合放铳率
         opp_reports = {}
@@ -420,7 +571,7 @@ class RiskAnalysisEngine:
             tags = build_tactical_tags(tid, opp_rivers_sets, opp_active, tot_vis)
             eff = eff_map.get(tid, {"shanten": -1, "ukeire": -1, "causes_furiten": False, "is_discard_turn": False})
 
-            hand_evals.append({
+            item = {
                 "index": idx,
                 "token": tok,
                 "tile_id": tid,
@@ -437,7 +588,27 @@ class RiskAnalysisEngine:
                 "ukeire": eff["ukeire"],
                 "causes_furiten": eff["causes_furiten"],
                 "is_discard_turn": eff["is_discard_turn"],
-            })
+            }
+            if v3_info is not None:
+                aid = token_to_action_id(tok)
+                if 0 <= aid < ACTION_DIM:
+                    v3_prob = float(v3_info["probs"][aid])
+                    v3_q = float(v3_info["q_min"][aid])
+                    v3_delta_q = float(v3_info["delta_q"][aid])
+                    v3_rec = bool(aid == v3_info["top1_action_id"])
+                else:
+                    v3_prob = 0.0
+                    v3_q = 0.0
+                    v3_delta_q = 0.0
+                    v3_rec = False
+                item.update({
+                    "v3_action_id": int(aid),
+                    "v3_prob": v3_prob,
+                    "v3_q": v3_q,
+                    "v3_delta_q": v3_delta_q,
+                    "v3_recommended": v3_rec,
+                })
+            hand_evals.append(item)
 
         eff_ms = (time.perf_counter() - t_eff0) * 1000.0
 
@@ -466,14 +637,19 @@ class RiskAnalysisEngine:
 
         return {
             "is_mock": self.is_mock,
+            "model_version": self.model_version,
             "risk_backend": self.backend_name,
             "opponents": opp_reports,
             "total_deal_in_34": [round(float(x) * 100.0, 2) for x in total_deal_in],
             "hand_evals": hand_evals,
             "recommend_safe": safest_list[:3],
             "recommend_balanced": balanced_list[:3],
+            "recommend_v3": v3_info["recommend_v3"] if v3_info is not None else [],
+            "v3_value": v3_info["v3_value"] if v3_info is not None else None,
+            "v3_aux_score": v3_info["v3_aux_score"] if v3_info is not None else None,
             "timings": {
                 "v2_ms": round(v2_ms, 1),
+                "v3_ms": round(v3_ms, 1),
                 "eff_ms": round(eff_ms, 1),
                 "risk_total_ms": round((time.perf_counter() - t0) * 1000.0, 1),
             },

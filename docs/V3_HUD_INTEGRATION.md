@@ -1,0 +1,41 @@
+# V3 决策模型 HUD 接入说明（T6）
+
+## 1. 模型放置位置与自动识别顺序
+
+将导出的 ONNX 文件放入 `riichi_tactical_hud/` 目录后，启动 `main_hud.py` 时按以下优先级自动加载：
+
+1. `decision_v3_stage1.onnx`（V3 正式模型）
+2. `decision_v3_stage1_smoke.onnx`（V3 smoke 实验模型）
+3. `river_reader_static_v2.onnx`（V2 读牌河模型回退）
+4. 若以上均不存在，保持内置 **Mock 演示模式**。
+
+也可通过界面右上角 **「加载 V2/V3 模型」** 手动切换任意 V2 或 V3 ONNX 权重。`RiskAnalysisEngine.load_model()` 会根据 ONNX 输入名自动识别：
+- 含 `self_planes`（且满足 8 输入 / 7 输出规范）→ `model_version="v3"`，徽标显示 `V3-<后端>`；
+- 含 `river_tiles` → `model_version="v2"`，徽标显示 `V2-<后端>`；
+- 未知输入签名会抛出明确 `ValueError`，不会静默按 V2 处理。
+
+## 2. 新增报告字段与 UI 展示
+
+`RiskAnalysisEngine.analyze(state)` 在完整保留原有 V2/Mock 报告字段的基础上新增：
+
+- `model_version`: `"v3" | "v2" | "mock"`
+- `recommend_v3`: V3 合法动作 Top-3 列表（按概率降序、`action_id` 升序），每项含 `action_id`、`tile_id`、`token`、`tile_cn`、`prob`、`prob_pct`、`q`、`delta_q`、`is_aka`；V2/Mock 下为 `[]`。
+- `v3_value` / `v3_aux_score`: V3 价值头与终局分差辅助头标量；V2/Mock 下为 `None`。
+- `hand_evals[i]`（仅 V3 模式追加）: `v3_action_id`、`v3_prob`、`v3_q`、`v3_delta_q`、`v3_recommended`（Top-1 推荐高亮）。普通 5 与赤 5（`0m/0p/0s`）按 37 维动作空间分开映射。
+- `timings`: 新增 `v3_ms`，同时保留 `v2_ms` 与 `risk_total_ms` 以兼容旧快照。
+
+HUD 界面变化：
+- 推荐区新增独立一行 **「V3 推荐」**（如 `V3 推荐: 5m(62.1%)  2p(12.3%)  1s(8.4%)`）；
+- 手牌卡片在 V3 模式下追加一行 `V3 xx.x%｜ΔQ ±x.xx`，Top-1 推荐牌高亮边框，原有放铳率、向听/进张与战术标签全部保留；
+- 迷你悬浮条在有 `recommend_v3` 时优先展示 V3 Top 推荐；调试 JSON `risk_summary` 追加 `model_version` 与 `recommend_v3`。
+
+## 3. V2/Mock 回退与副露同源统一
+
+- V2 与 Mock 路径保持原有推理与展示逻辑，旧复盘快照 JSON 可直接兼容。
+- `risk_engine._split_meld_tiles_approx` 已统一指向 `obs_spec_v3.split_meld_tiles_approx`，暗杠 2 张可见在训练与 HUD 侧均按 `ponkan_cnt=1` 处理，消除特征漂移。
+
+## 4. 已知边界（Stage 1 阶段）
+
+- **Q / V / aux_score 头尚未训练**：Stage 1 仅训练 37 维切牌策略头与三家辅助听牌/待牌头，`q`/`delta_q`/`v3_value`/`v3_aux_score` 当前为占位输出，待 Stage 2/3 离线强化学习与微调后再具决策参考意义。
+- **点数 / 本场 / 供托 OCR 尚未接入**：`vision_engine.py` 当前不提取四家点数，V3 观测自动回退至 `score_valid=False` 与平场默认值（25000）。
+- **动作空间边界**：当前 37 维动作空间仅覆盖切牌决策，吃/碰/杠/立直与食替（Kuikae）规则不在本模型动作空间内。

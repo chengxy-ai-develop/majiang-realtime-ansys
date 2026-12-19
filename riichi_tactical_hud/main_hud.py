@@ -401,9 +401,14 @@ class MiniHudBar(QWidget):
         )
         safe = report.get("recommend_safe", [])
         bal = report.get("recommend_balanced", [])
+        rec_v3 = report.get("recommend_v3", [])
         s_txt = " ".join(f"{x['tile_cn']}({x['total_deal_in_pct']:.1f}%)" for x in safe[:2])
-        b_txt = f"{bal[0]['tile_cn']}" if bal else "--"
-        self.lbl_rec.setText(f"稳切: {s_txt} | 攻守: {b_txt}")
+        if rec_v3:
+            v3_txt = " ".join(f"{x['token']}({x['prob_pct']:.1f}%)" for x in rec_v3[:2])
+            self.lbl_rec.setText(f"V3: {v3_txt} | 稳切: {s_txt}")
+        else:
+            b_txt = f"{bal[0]['tile_cn']}" if bal else "--"
+            self.lbl_rec.setText(f"稳切: {s_txt} | 攻守: {b_txt}")
         self.lbl_ms.setText(f"{total_ms:.0f}ms")
 
     def mousePressEvent(self, event):
@@ -421,8 +426,8 @@ class MiniHudBar(QWidget):
 class TacticalHudWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("雀魂本地离线攻防 HUD · V3 Vision + V2 RiverReader")
-        self.resize(1180, 760)
+        self.setWindowTitle("雀魂本地离线攻防 HUD · V3 Vision + V2/V3 Decision")
+        self.resize(1180, 780)
         self.setStyleSheet(DARK_CYBER_QSS)
 
         self.vision: Optional[VisionPipelineV3] = None
@@ -475,7 +480,7 @@ class TacticalHudWindow(QMainWindow):
         btn_yolo = QPushButton("加载 YOLO V3")
         btn_yolo.clicked.connect(self.choose_yolo_model)
 
-        btn_v2 = QPushButton("加载 V2 模型")
+        btn_v2 = QPushButton("加载 V2/V3 模型")
         btn_v2.clicked.connect(self.choose_v2_model)
 
         self.spin_conf = QDoubleSpinBox()
@@ -560,9 +565,16 @@ class TacticalHudWindow(QMainWindow):
         rec_row.addWidget(self.lbl_rec_bal)
         hand_lay.addLayout(rec_row)
 
+        v3_rec_row = QHBoxLayout()
+        self.lbl_rec_v3 = QLabel("V3 推荐: --")
+        self.lbl_rec_v3.setStyleSheet("color: #FFD54F; font-weight: bold; font-size: 13px;")
+        v3_rec_row.addWidget(self.lbl_rec_v3)
+        v3_rec_row.addStretch()
+        hand_lay.addLayout(v3_rec_row)
+
         self.hand_scroll = QScrollArea()
         self.hand_scroll.setWidgetResizable(True)
-        self.hand_scroll.setFixedHeight(168)
+        self.hand_scroll.setFixedHeight(184)
         self.hand_scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         self.hand_container = QWidget()
         self.hand_container.setStyleSheet("background: transparent;")
@@ -595,7 +607,7 @@ class TacticalHudWindow(QMainWindow):
 
         self.txt_json = QTextEdit()
         self.txt_json.setReadOnly(True)
-        self.drawer_tabs.addTab(self.txt_json, "盘面 JSON 与 V2 报告")
+        self.drawer_tabs.addTab(self.txt_json, "盘面 JSON 与 V2/V3 报告")
 
         main_lay.addWidget(self.drawer_tabs, 1)
 
@@ -607,9 +619,19 @@ class TacticalHudWindow(QMainWindow):
             except Exception as e:
                 self.lbl_status.setText(f"YOLO 加载失败: {e}")
 
-        v2_cand = APP_DIR / "river_reader_static_v2.onnx"
-        if v2_cand.exists():
-            self.risk.load_model(str(v2_cand))
+        # 按 V3 优先、V2 回退顺序自动发现模型
+        risk_candidates = [
+            APP_DIR / "decision_v3_stage1.onnx",
+            APP_DIR / "decision_v3_stage1_smoke.onnx",
+            APP_DIR / "river_reader_static_v2.onnx",
+        ]
+        for cand in risk_candidates:
+            if cand.exists():
+                try:
+                    if self.risk.load_model(str(cand)):
+                        break
+                except Exception as e:
+                    self.lbl_status.setText(f"模型加载失败 ({cand.name}): {e}")
 
         self._refresh_model_badge()
 
@@ -630,13 +652,13 @@ class TacticalHudWindow(QMainWindow):
             QMessageBox.critical(self, "加载失败", str(e))
 
     def choose_v2_model(self):
-        path, _ = QFileDialog.getOpenFileName(self, "选择 RiverReader V2 ONNX 模型", str(APP_DIR), "ONNX (*.onnx)")
+        path, _ = QFileDialog.getOpenFileName(self, "选择读牌河/决策模型 ONNX", str(APP_DIR), "ONNX (*.onnx)")
         if not path:
             return
         try:
             if self.risk.load_model(path):
                 self._refresh_model_badge()
-                self.lbl_status.setText(f"已加载 V2 读牌河模型: {Path(path).name}")
+                self.lbl_status.setText(f"已加载模型 ({self.risk.backend_name}): {Path(path).name}")
                 if self.last_state is not None:
                     self._recompute_risk_only()
         except Exception as e:
@@ -755,8 +777,13 @@ class TacticalHudWindow(QMainWindow):
         # 2. 性能遥测
         avg_ms = sum(self.latency_hist) / max(len(self.latency_hist), 1)
         ram_mb = self.proc.memory_info().rss / (1024 * 1024)
+        model_ver = report.get("model_version", "mock")
+        if model_ver == "v3":
+            inf_tag = f"V3 {timings.get('v3_ms', 0.0):.1f}"
+        else:
+            inf_tag = f"V2 {timings.get('v2_ms', 0.0):.1f}"
         self.lbl_telemetry.setText(
-            f"总 {timings['total_ms']:.0f}ms (抓{timings['capture_ms']:.0f} | YOLO {timings['yolo_ms']:.0f} | OCR {timings['ocr_ms']:.0f} | V2 {timings['v2_ms']:.1f} | 牌效 {timings['eff_ms']:.1f}) | 均{avg_ms:.0f}ms | {ram_mb:.0f}MB"
+            f"总 {timings['total_ms']:.0f}ms (抓{timings['capture_ms']:.0f} | YOLO {timings['yolo_ms']:.0f} | OCR {timings['ocr_ms']:.0f} | {inf_tag} | 牌效 {timings['eff_ms']:.1f}) | 均{avg_ms:.0f}ms | {ram_mb:.0f}MB"
         )
 
         # 3. 三家威胁卡片
@@ -766,6 +793,7 @@ class TacticalHudWindow(QMainWindow):
         # 4. 推荐结论
         safe = report.get("recommend_safe", [])
         bal = report.get("recommend_balanced", [])
+        rec_v3 = report.get("recommend_v3", [])
         self.lbl_rec_safe.setText(
             "最稳弃和: " + ("  ".join(f"{x['tile_cn']}({x['total_deal_in_pct']:.1f}%)" for x in safe) if safe else "--")
         )
@@ -778,6 +806,9 @@ class TacticalHudWindow(QMainWindow):
                 )
                 if bal else "--"
             )
+        )
+        self.lbl_rec_v3.setText(
+            "V3 推荐: " + ("  ".join(f"{x['token']}({x['prob_pct']:.1f}%)" for x in rec_v3) if rec_v3 else "--")
         )
 
         # 5. 重建手牌卡片
@@ -796,16 +827,24 @@ class TacticalHudWindow(QMainWindow):
                 sh_txt += " 振听!"
             tag_txt = " · ".join(h["tags"][:2]) if h["tags"] else f"主威胁:{h['primary_threat_cn']}{h['primary_threat_pct']:.1f}%"
 
-            btn = QPushButton(
-                f"{h['tile_cn']}\n"
-                f"{h['total_deal_in_pct']:.1f}%\n"
-                f"{sh_txt}\n"
-                f"{tag_txt}"
-            )
+            has_v3 = h.get("v3_prob") is not None
+            card_lines = [
+                h["tile_cn"],
+                f"{h['total_deal_in_pct']:.1f}%",
+                sh_txt,
+                tag_txt,
+            ]
+            if has_v3:
+                card_lines.append(f"V3 {h['v3_prob'] * 100.0:.1f}%｜ΔQ {h.get('v3_delta_q', 0.0):+.2f}")
+
+            btn = QPushButton("\n".join(card_lines))
             btn.setObjectName("TileCardBtn")
-            btn.setFixedSize(88, 144)
+            btn.setFixedSize(98 if has_v3 else 88, 158 if has_v3 else 144)
+            is_v3_top1 = bool(h.get("v3_recommended", False))
+            border_col = "#FFD54F" if is_v3_top1 else col
+            bg_col = "#1D2842" if is_v3_top1 else "#151F34"
             btn.setStyleSheet(
-                f"QPushButton#TileCardBtn {{ background-color: #151F34; border: 2px solid {col}; border-radius: 9px; color: #E8F1FF; font-size: 11px; font-weight: bold; }}"
+                f"QPushButton#TileCardBtn {{ background-color: {bg_col}; border: 2px solid {border_col}; border-radius: 9px; color: #E8F1FF; font-size: 11px; font-weight: bold; }}"
                 f"QPushButton#TileCardBtn:hover {{ background-color: #1F2F4F; border: 2px solid #00F0FF; }}"
             )
             idx_copy = h["index"]
@@ -818,13 +857,15 @@ class TacticalHudWindow(QMainWindow):
         self.txt_json.setPlainText(
             json.dumps({"board_state": state, "timings": timings, "risk_summary": {
                 "is_mock": report["is_mock"],
+                "model_version": model_ver,
                 "opponents": {k: {"tenpai_pct": v["tenpai_pct"], "top_waits": v["top_waits"]} for k, v in report["opponents"].items()},
                 "recommend_safe": report["recommend_safe"],
                 "recommend_balanced": report["recommend_balanced"],
+                "recommend_v3": rec_v3,
             }}, indent=2, ensure_ascii=False)
         )
         self.mini_hud.update_summary(report, timings["total_ms"])
-        mock_tip = " [当前为 Mock 演示模式，放入 river_reader_static_v2.onnx 自动切换真模型]" if report["is_mock"] else ""
+        mock_tip = " [当前为 Mock 演示模式，放入 V3/V2 ONNX 自动切换真模型]" if report["is_mock"] else f" [{self.risk.backend_name}]"
         self.lbl_status.setText(f"分析完成 ({timings['total_ms']:.0f} ms){mock_tip}")
 
     def _edit_hand_tile(self, idx: int, old_token: str):
