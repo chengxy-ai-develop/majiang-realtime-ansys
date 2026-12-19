@@ -1,5 +1,8 @@
 # V3 Stage 1 正式 15,000 场训练方案与决策规范
 
+
+> **执行状态（2026-12-20 00:35）**：15k 提取 **已完成**（15,000 场 / 7,192,763 样本 / 59·8·8 分片 / 100.2 min），详见 [`V3_15K_EXTRACTION_REPORT.md`](V3_15K_EXTRACTION_REPORT.md) 与 [`V3_RESUME_HANDOFF.md`](V3_RESUME_HANDOFF.md)。**尚未开始训练**；Colab runtime 已删除以停止计费。重启后先恢复分片归档（temp.sh 链接见报告，过期则重提取），再执行本文件的 Phase 1A/1B。
+
 - 编写日期：2026-12-19
 - 适用分支与代码：`feat/decision-v3`（不改代码，完全基于现有 `training/train_v3_stage1.py`、`training/eval_v3.py`、`training/export_v3_onnx.py` 执行）
 - 运行环境：Google Colab Pro，T4 High-RAM（15,360 MiB VRAM，8 vCPU，AMP FP16）
