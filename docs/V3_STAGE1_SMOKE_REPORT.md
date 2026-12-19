@@ -193,8 +193,8 @@ python -u training/export_v3_onnx.py \
 
 ## 5. 下一步建议
 
-1. **正式 Stage 1 数据**：15,000 场完整半庄（约 7M–9M 决策步），建议先 `--years 2026,2025,2024 --sample-percent 10` 或按 2026→2025 顺序补足；按 smoke 速度预计提取约 2 小时。注意提取端按整个 tar 包做断点边界，单 tar 中断需清理残留后重跑。
-2. **正式训练**：以真实 V2 checkpoint 热启，3–5 个 Epoch 起步（smoke 速度估算 15k 场约 1.2–1.5 h/Epoch，需分 2 次 T4 会话）；监控 wait Top-5 / tenpai AUC，不达标则调高 `w_tenpai/w_wait` 或平衡赤 5 样本。
+1. **正式 Stage 1 数据**：15,000 场完整半庄（约 7M–9M 决策步），建议 `--years 2026,2025,2024 --sample-percent 100 --games-limit 15000`（`sample-percent` 会先过滤牌谱，设 10 会导致有效场数不足）；按 smoke 速度预计提取约 2 小时。注意提取端按整个 tar 包做断点边界，单 tar 中断需清理残留后重跑。**3,000 场扩展实验已完成**：见 [`V3_EXTENDED_3000_REPORT.md`](V3_EXTENDED_3000_REPORT.md)。
+2. **正式训练**：以真实 V2 checkpoint 热启，3–5 个 Epoch 起步（smoke 速度估算 15k 场约 1.2–1.5 h/Epoch，需分 2 次 T4 会话）；监控 wait Top-5 / tenpai AUC，不达标则调高 `w_tenpai/w_wait`、延长冻结编码器或降低 opp 学习率；3k 扩展中 Epoch 2 解冻导致读牌河小幅回退，详见扩展报告。
 3. **T6 HUD 集成**：已在提交 `88d1bf9` 完成（V2/V3/Mock 自动识别、统一 `split_meld_tiles_approx`、Top-3 推荐/ΔQ 展示，`tests/test_hud_v3_integration.py` 覆盖）；仍需用真实雀魂 16:9 截图做 V3 推理与界面联调。
 4. **Stage 0 OCR**：点数/本场/供托 ROI 标定与手改；当前 V3 支持 `score_valid=0` 平场回退，不阻塞训练。
 5. **Stage 2 / 3**：待 Stage 1 正式指标与 HUD 闭环后推进；IQL 需先补齐连续 `s'` 轨迹与独立评测（FQE / 模拟器同牌山镜像对局）。

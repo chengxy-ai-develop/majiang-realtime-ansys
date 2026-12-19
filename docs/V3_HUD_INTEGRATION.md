@@ -5,9 +5,10 @@
 将导出的 ONNX 文件放入 `riichi_tactical_hud/` 目录后，启动 `main_hud.py` 时按以下优先级自动加载：
 
 1. `decision_v3_stage1.onnx`（V3 正式模型）
-2. `decision_v3_stage1_smoke.onnx`（V3 smoke 实验模型）
-3. `river_reader_static_v2.onnx`（V2 读牌河模型回退）
-4. 若以上均不存在，保持内置 **Mock 演示模式**。
+2. `decision_v3_stage1_ext3k.onnx`（3,000 场扩展实验模型，当前本地验证用）
+3. `decision_v3_stage1_smoke.onnx`（V3 1,000 场 smoke 实验模型）
+4. `river_reader_static_v2.onnx`（V2 读牌河模型回退）
+5. 若以上均不存在，保持内置 **Mock 演示模式**。
 
 也可通过界面右上角 **「加载 V2/V3 模型」** 手动切换任意 V2 或 V3 ONNX 权重。`RiskAnalysisEngine.load_model()` 会根据 ONNX 输入名自动识别：
 - 含 `self_planes`（且满足 8 输入 / 7 输出规范）→ `model_version="v3"`，徽标显示 `V3-<后端>`；

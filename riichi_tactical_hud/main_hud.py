@@ -622,6 +622,7 @@ class TacticalHudWindow(QMainWindow):
         # 按 V3 优先、V2 回退顺序自动发现模型
         risk_candidates = [
             APP_DIR / "decision_v3_stage1.onnx",
+            APP_DIR / "decision_v3_stage1_ext3k.onnx",
             APP_DIR / "decision_v3_stage1_smoke.onnx",
             APP_DIR / "river_reader_static_v2.onnx",
         ]
