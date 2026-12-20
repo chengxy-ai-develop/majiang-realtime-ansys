@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 16:50（Asia/Shanghai）
+> 更新时间：2026-12-20 17:06（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -191,3 +191,15 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - round7提取进展16:50：`train_ms_0018.npz`完成，日志train total1,900,000，npz总数23，仍在运行。下一步继续查日志直到15000场，然后validator/打包新雀魂归档（大文件改用GitHub临时release或同样分卷）上传并重启Colab。
 - round6早检：对截至约3008场的已完成ms_分片做硬链接快照，调用validator全部通过：snapshot10片/1,000,000样本(train_ms0..7共800k+val_ms0 100k+test_ms0 100k)，bad_expert=0，跨split hash交集0。记录 `_artifacts/v3_m2_majsoul15k/qa_snapshot_validation.json`。当时提取持续到约3520场/15分片，未结束。
 - 提取进展16:30：已处理2016场，9个ms_分片（train_ms0..7约800k样本 + val_ms0 100k）；总耗时约16min，仍预计还需~70–80min。Chrome仍停在上次Colab notebook断连界面；未重连、未占T4。等数据齐再Reconnect并上传，避免闲置。
+
+### 7.5 round8：新T4 runtime已连接；首段GPU smoke通过（待补双源eval）
+
+- **Colab当前是活的T4 High-RAM**（16:51经Chrome CUA点Reconnect并新开Terminal成功；UI显示T4 High-RAM，nvidia-smi Tesla T4 15360MiB）。runtime是全新的，旧文件不保留；已clone仓库到 `/content/majiang-realtime-ansys`，HEAD=`5854f50`；`pip install -r requirements-v3.txt`成功：torch2.14.1+cu130/onnx1.24.0/ort1.32.0/numpy2.4.6。
+- 旧天凤数据已从GitHub临时release分卷下载到Colab并验证重建zip SHA256 `1b30d00e...c2537`；解压/移动75个npz到 `/content/v3_m2_combined`：train59/val8/test8约844MB，旧meta改名`meta_tenhou15k.json`。`/content/best_v3_stage1_model_only.pt`43,154,427 bytes SHA256 `80aa5461...93b28`，已从release下载核对。旧数据其他临时文件：`/content/v3_tenhou15k.zip`, `/content/v3_tenhou15k_unzip`（已搬空）, `/content/v3_m2_tenhou_parts`。
+- 已在真实旧天凤分片上完成GPU smoke（详细 `docs/V3_M2A_GPU_SMOKE_REPORT.md`，本地证据 `_artifacts/v3_m2_gpu_smoke/`）：
+  - 1A Teacher20步：cuda/AMP=True，8个oracle张量随机初始化/285匹配项加载，opp冻结trainable5.65M；loss1.6712→val_loss1.6597/top1.7207/AUC.955701/illegal0；teacher_mem峰值 **1217MiB**，shell exit0，产出`/content/m2a_gpu_smoke/teacher/teacher_v3_stage1.pt`。
+  - 1B Distill20步解冻：Teacher冻结加载，trainable10.76M；loss1.3762/policy.7602/kl0.0269（正且有限），val_loss1.3549/top1.7158/AUC.955700/illegal0；**内存峰值4939MiB**（每秒nvidia-smi采样）；exit0，产出`/content/m2a_gpu_smoke/student/best_v3_stage1.pt`。`/content/m2a_gpu_smoke/student_mem/`是第二次带显存采样的复制。
+  - ONNX export对smoke student成功：exit0，size41.452MB，所有parity max_diff最大 **2.0981e-05**<1e-4，CPU B1 **15.08ms**。日志 `/content/m2a_gpu_smoke/export_smoke.log`。
+  - eval CLI对smoke student+旧test4096成功exit0：top1.7261/AUC.96852/waitTop5.59757/illegal0；`by_source.tenhou.samples=4096`，`by_source.majsoul.samples=0`（没有雀魂分片，仅验证空源不崩）。**完整双源非空by_source smoke待新数据上传后补做；核心GPU路径已通过，勿把20步模型当正式结果。**
+- 证据回传方法：temp.sh持续500/0x0.st禁用/bashupload DNS失败；最终用Colab左侧Files面板右键 `m2a_gpu_smoke_evidence.tar.gz` Download 到本机`Downloads`（第二次下载是`... (1).tar.gz`），再复制 `_artifacts/v3_m2_gpu_smoke/final_download.tar.gz`并解压。CUA截图拷贝为 `screenshot_*.webp`。后续小日志可重复此法。Colab终端需用PowerShell Set-Clipboard写本地`_artifacts/colab_cmd.txt`再CUA `Ctrl+Shift+V`；直接用cua.paste会把bash Ctrl+V当quoted-insert失败。
+- 本地提取仍在继续：17:04处理7008场/30个ms_分片；后台job `win-bash-52ad3e06e3f94bd5`；保持唤醒job `win-bash-7a350f5c57234c6d`。T4 runtime现已占用，别重连/重复 clone；预计新数据约还需~55min。要监控Chrome可能idle断开；若断连可重新Reconnect但/content丢失则需重新下载数据（GitHub旧release仍在，未删）。
