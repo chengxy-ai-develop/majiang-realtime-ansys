@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 17:06（Asia/Shanghai）
+> 更新时间：2026-12-20 17:09（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -203,3 +203,12 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
   - eval CLI对smoke student+旧test4096成功exit0：top1.7261/AUC.96852/waitTop5.59757/illegal0；`by_source.tenhou.samples=4096`，`by_source.majsoul.samples=0`（没有雀魂分片，仅验证空源不崩）。**完整双源非空by_source smoke待新数据上传后补做；核心GPU路径已通过，勿把20步模型当正式结果。**
 - 证据回传方法：temp.sh持续500/0x0.st禁用/bashupload DNS失败；最终用Colab左侧Files面板右键 `m2a_gpu_smoke_evidence.tar.gz` Download 到本机`Downloads`（第二次下载是`... (1).tar.gz`），再复制 `_artifacts/v3_m2_gpu_smoke/final_download.tar.gz`并解压。CUA截图拷贝为 `screenshot_*.webp`。后续小日志可重复此法。Colab终端需用PowerShell Set-Clipboard写本地`_artifacts/colab_cmd.txt`再CUA `Ctrl+Shift+V`；直接用cua.paste会把bash Ctrl+V当quoted-insert失败。
 - 本地提取仍在继续：17:04处理7008场/30个ms_分片；后台job `win-bash-52ad3e06e3f94bd5`；保持唤醒job `win-bash-7a350f5c57234c6d`。T4 runtime现已占用，别重连/重复 clone；预计新数据约还需~55min。要监控Chrome可能idle断开；若断连可重新Reconnect但/content丢失则需重新下载数据（GitHub旧release仍在，未删）。
+
+### 7.6 round9：Gemini复核CONDITIONAL GO；新数据打包/上传脚本备好
+
+- 已把1A/1B真实实测提交Gemini复核；它写 `docs/V3_M2A_SMOKE_REVIEW.md`：**CONDITIONAL GO（条件放行正式1A）**。核心GPU路径通过，无需重跑20步训练smoke。
+- **唯一生效前提**：15k雀魂分片合并进 `/content/v3_m2_combined` 后补跑约30秒的2-in-1校验（同时测双源非空与eval CLI在CUDA自动识别Teacher/读取雀魂oracle_feats）：
+  `python3 training/eval_v3.py --ckpt /content/m2a_gpu_smoke/teacher/teacher_v3_stage1.pt --data-dir /content/v3_m2_combined --split test --max-samples 2048 --report-by-source`。放行=exit0、by_source.tenhou.samples==2048、majsoul.samples==2048、两侧illegal_rate0且无NaN。通过即开正式1A。
+- 持久化裁决：1A接受直接写 `/content/m2a/stage1a_teacher`，不强制Drive/不频传129MB last；但Ep1结束(~1.3h)要复制 `best_v3_stage1.pt→ep1_best.pt`并外传本地；1A结束第一时间回传 `teacher_v3_stage1.pt`、`train_summary_v3_stage1.json`、`eval_test_teacher_by_source.json`、`train_1a.log`并核SHA256。1B Session2若仍无Drive，Ep1必须外传 `ep1_frozen_best.pt`43MB和`last_v3_stage1.pt`129MB。
+- 正式1A超参锁定Runbook§4.2（2Ep/freeze2/batch512/accum2/lr5e-4/opplrscale.005/wd1e-2/cosine warmup.05 min.05/w_policy1/tenpai1.5/wait3/score.3/score_dropout.15/val-max0/save-every-shards10），唯一微调 `--log-every-shards 5`（118片约3.5min一行）。必须 `tee /content/m2a/stage1a_teacher/train_1a.log`。开正式1A前移走或删除 `/content/m2a_gpu_smoke/teacher/teacher_v3_stage1.pt`，防1B误用smoke Teacher（日志/JSON保留）。
+- 已写好并在语法上验证两个待用脚本（gitignored artifacts）： `_artifacts/m2_pack_majsoul.py` 在提取完成+validator通过后执行→把ms npz硬链接到本地combined、写`meta_majsoul15k.json`、生成ZIP_STORED归档+sha256+100MiB分卷到`_artifacts/m2_upload_majsoul_parts/`及`archive_manifest.json`；`_artifacts/m2_upload_majsoul_github.py`复用GitHub release id489840878上传`majsoul15k.partNN`并合并记录`_artifacts/m2_transfer_release.json`，对超时/422通过查询asset状态确认重试。待本地提取完成并audit通过再运行，不要在提取未完时打包。
