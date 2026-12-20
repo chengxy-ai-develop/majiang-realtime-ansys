@@ -36,6 +36,7 @@ from train_v3_stage1 import (  # noqa: E402
     masked_policy_kl,
     train_stage1,
 )
+from validate_m2_dataset import validate_dataset  # noqa: E402
 
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "sample_game.mjai.json"
 
@@ -139,6 +140,11 @@ def test_extract_multisource_dedup_and_shard_prefix(tmp_path):
     row = con.execute("SELECT source,split,num_samples,shard_prefix FROM games").fetchone()
     con.close()
     assert row == ("majsoul", "train", 695, "ms_")
+    audit = validate_dataset(out)
+    assert audit["valid"] is True
+    assert audit["bad_expert_actions"] == 0
+    assert audit["counts_by_split_source"] == {"train/majsoul": 695}
+    assert all(v == 0 for v in audit["game_hash_intersections"].values())
 
 
 def test_masked_kl_is_finite_zero_on_match_and_ignores_illegal():

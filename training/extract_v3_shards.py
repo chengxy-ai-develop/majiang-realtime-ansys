@@ -917,13 +917,14 @@ def run_extraction(args: argparse.Namespace) -> dict:
         fpath = Path(args.fixture)
         raw = fpath.read_bytes()
         source = source_from_name(str(fpath), args.default_source)
-        accepted = _accept_candidate(str(fpath), raw, source, tar_year(str(fpath)))
+        game_name = fpath.name
+        accepted = _accept_candidate(game_name, raw, source, tar_year(str(fpath)))
         if accepted:
             sp, sid = accepted
-            _, samples = parse_single_game_v3(str(fpath), raw, source_id=sid)
+            _, samples = parse_single_game_v3(game_name, raw, source_id=sid)
             if samples:
                 writers[sp].add_many(samples)
-            dedup.set_num_samples(canonical_game_id(source, str(fpath)), len(samples))
+            dedup.set_num_samples(canonical_game_id(source, game_name), len(samples))
         dedup.commit()
 
     # 模式 B：本地文件夹批量扫描
@@ -941,13 +942,14 @@ def run_extraction(args: argparse.Namespace) -> dict:
                 continue
             raw = p.read_bytes()
             source = source_from_name(str(p), args.default_source)
-            accepted = _accept_candidate(str(p), raw, source, tar_year(str(p)))
+            game_name = p.name
+            accepted = _accept_candidate(game_name, raw, source, tar_year(str(p)))
             if accepted:
                 sp, sid = accepted
-                _, samples = parse_single_game_v3(str(p), raw, source_id=sid)
+                _, samples = parse_single_game_v3(game_name, raw, source_id=sid)
                 if samples:
                     writers[sp].add_many(samples)
-                dedup.set_num_samples(canonical_game_id(source, str(p)), len(samples))
+                dedup.set_num_samples(canonical_game_id(source, game_name), len(samples))
         dedup.commit()
 
     # 模式 C：Hugging Face tar 流式下载与多进程解压

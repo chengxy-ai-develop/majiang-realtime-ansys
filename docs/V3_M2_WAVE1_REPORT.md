@@ -71,8 +71,10 @@
   7. warmup→cosine→min-lr比率的调度。
   8. `--init-from`重置global_step/best_val_loss并应用cosine。
   9. 真实fixture上Teacher 1步→冻结→Student蒸馏1步；best ckpt无 `oracle_encoder.*`；ONNX导出成功且仅8输入/7输出、无 `oracle_feats`。
+- 新增 `training/validate_m2_dataset.py`：逐分片校验meta总数、split/source计数、source_id、全部专家动作合法、必需shape、game_hash跨split交集、SQLite去重计数，可输出JSON并作为数据验收门槛。已并入多源提取测试：1场695样本audit.valid=True、bad_expert_actions=0、train/test哈希交集0。
+- 修正本地input-dir/fixture模式split不稳定：现在与旧行为一致使用basename参与`crc32%10`，不再受绝对临时路径影响；HF tar路径保持原逻辑且当前后台提取不受此修正影响。
 - 全量（含旧51）：**60 passed, 15 warnings in 32.83s，0 skipped**；日志 `_artifacts/v3_m2_probe/pytest_wave1_full.log`。
-- Gemini复核后3处修正（见2.3）合入后全套复跑仍 **60 passed, 15 warnings in 43.13s, 0 skipped**；当时后台提取占用6核，耗时比空闲时高属预期。日志 `_artifacts/v3_m2_probe/pytest_wave1_final_after_review.log`。
+- Gemini复核后3处修正（见2.3）及validator/path稳定性修正合入后全套复跑仍 **60 passed, 15 warnings in 43.44s, 0 skipped**；后台提取占用6核时耗时较高属预期。日志 `_artifacts/v3_m2_probe/pytest_round4_final.log`。
 - 运行依赖：本地`.venv`没有`huggingface_hub`，已安装2.8.0；它只用于Colab/本地HF路径，不改变训练测试依赖。
 
 ### 2.3 Gemini 复核后的三处精确修正
@@ -84,6 +86,6 @@ Gemini 写 `docs/V3_M2A_RUNBOOK.md` 时发现并已在本轮修正：
 
 ## 4. 正在进行的下一步与边界
 
-- 已启动本地后台提取（非Colab）：`majsoul-throne` 2026→2025→2024，`--games-limit 15000 --sources majsoul --rooms throne --shard-prefix ms_ --workers6`，输出 `_artifacts/v3_m2_majsoul15k/shards`，日志 `_artifacts/v3_m2_majsoul15k/extract.log`。启动时进度见该日志；完成前不要拿它当可训练完成数据。
+- 已启动本地后台提取（非Colab）：`majsoul-throne` 2026→2025→2024，`--games-limit 15000 --sources majsoul --rooms throne --shard-prefix ms_ --workers6`，输出 `_artifacts/v3_m2_majsoul15k/shards`，日志 `_artifacts/v3_m2_majsoul15k/extract.log`。截至16:25已接受1504场、写出5个`train_ms`分片共500,000样本；进程仍在运行，完成前不要拿它当可训练完成数据。完成后先运行`validate_m2_dataset.py`再做合并/上传。
 - 15k天凤旧分片可继续复用（缺source_id视为0）；训练目录需让旧 `train_*.npz` 与新 `train_ms_*.npz` 同目录（Colab上可用hardlink/复制）。旧test仍只评天凤；新Majsoul test独立报告；M2-A通过门槛与止损见 `V3_M1_M2_REVIEW.md`。
 - 所有新训练只在CPU fixture做过1步smoke；GPU AMP/长步数/完整30k训练尚未验证，下一步须在T4先做短GPU smoke、观察显存与lr，再启动正式M2-A。没有更改15k发布版权重或ONNX；HUD仍用旧条件发布，直到新候选全量验收通过。
