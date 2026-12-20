@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 17:14（Asia/Shanghai）
+> 更新时间：2026-12-20 18:24（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -218,3 +218,13 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - 在Colab复制 smoke目录验证 `--resume`：Teacher从step20恢复到step22（`--epochs2 --total-train-steps22 --max-steps22`），日志恢复epoch0/next_shard0/step20/best_val1.65974，继续loss1.5807/val_loss1.6594/AUC.955701/illegal0，RC0。Distill同理重新传并冻结smoke Teacher、解冻Student，恢复step20/best_val1.35487→step22 loss1.3242/**kl.0168**/val_loss1.3547/top1.7156/illegal0，RC0。说明CUDA AMP下optimizer/scaler/step/best恢复及两mode续训可用；注意smoke中途停止从分片起点重放、RNG未持久化，不声称bit-exact；正式save-every-shards10在完整分片边界落盘后resume。
 - 已把两条续训日志/摘要并入本地 `_artifacts/v3_m2_gpu_smoke/m2a_gpu_smoke_evidence.tar.gz`（最终3648 bytes，round10证据），docs/V3_M2A_GPU_SMOKE_REPORT.md新增§5.1。Colab原smoke目录下新增 `teacher_resume/`、`student_resume/`及日志；正式1A仍应按Gemini要求移走原smoke `teacher/teacher_v3_stage1.pt`，更不能拿resume的smoke权重当正式模型。
 - 提取仍在继续，17:13:27已处理8000场/train_ms累计2.9M/35个ms分片；预计还需~50min。继续等；不重复启提取，不删/tmp。下一轮可先查日志/进程，若进程死保留产物勿盲目reset。
+
+### 7.8 round11：雀魂15k提取完成+全量验收通过+Gemini接受2026单年并GO
+
+- 本地提取job `win-bash-52ad3e06e3f94bd5` **18:20完成 exit0**：15,000场 / 7,132,474样本 / 72个ms分片（train57=5,688,803样本、val8=749,220、test7=694,451）；总耗时7564.6s。rejected={}、dup_id=0、dup_content=0、SQLite dedup majsoul15000games/7,132,474samples。**全部15k来自majsoul-throne-2026.tar**：games-limit在首个tar即满，因此2025/2024完全没动用（日志/meta/dedup均证实，不能写成三年混合）。
+- 新数据validator：valid=true/errors=[]/warnings=[]、bad_expert_actions=0、unique hash train11973/val1568/test1459合计15000、三对交集0。证据 `_artifacts/v3_m2_majsoul15k/validation_new.json` 与提取日志。
+- 已包 `_artifacts/v3_m2_majsoul15k/v3_m2_majsoul15k_shards.zip`：876,790,953 bytes，SHA256 **`0cac73e281730bbf979e83441cd7e7ccf31382151ded439487a5616a8028908c`**，72npz+meta/progress，拆9卷 `_artifacts/m2_upload_majsoul_parts/majsoul15k.part00..07`各104,857,600 + part08 37,930,153。manifest `_artifacts/v3_m2_majsoul15k/archive_manifest.json`。pack脚本 `_artifacts/m2_pack_majsoul.py`已执行成功PACK_RC=0。
+- 本地 `_artifacts/v3_m2_combined` 已硬链接72个ms分片，现有147npz：train116(59天凤+57雀魂)=11,462,363样本、val16=1,456,052、test15=1,406,822，总14,325,237。合并validator **valid=true**/bad_expert_actions0/唯一hash24008+3040+2952=30000/跨split交集0；warning仅无单一meta_v3（两源meta分别为`meta_tenhou15k.json`/`meta_majsoul15k.json`，预期）。证据 `_artifacts/v3_m2_combined/validation_combined.json`；详见 `docs/V3_M2A_DATASET_REPORT.md`。
+- 已把“仅2026年”偏差提交Gemini裁决；它写 `docs/V3_M2A_DATASET_REVIEW.md`：**选A — ACCEPT & GO，接受15k全2026为M2-A，不重提**。理由规则同质/最新策略/样本量足够/机会成本，无损衔接M2-B：后续必须复用既有SQLite dedup并**逐年独立调用**（2025、2024未动用，每年独立limit/prefix如ms25_/ms24_），固定M2 test锚点test_0000..0007与test_ms_0000..0006不可变。
+- 最新上传：`m2_upload_majsoul_github.py`后台job `win-bash-1bff3b631f344aab`，log `_artifacts/m2_upload_majsoul_github.log`，state `_artifacts/m2_transfer_release.json`。18:24 part00 uploaded，part01第一次ProxyError→脚本删除starter并attempt2重传中。**等ALL_UPLOADED 9/total_assets17再让Colab下载**，期间注意T4 keepalive（最后CUA活动18:10，需要时发echo T4_KEEPALIVE）。
+- 放行正式1A两道门：①Colab下载新9卷重组校验sha+解压，精确计数train116/val16/test15；②Gemini §4 的2-in-1 eval：smoke teacher、`--split test --max-samples2048 --report-by-source`，证by_source tenhou/majsoul各2048/illegal0。通过后删除Colab `/content/m2a_gpu_smoke/teacher/teacher_v3_stage1.pt`，按Runbook §4.2 **log-every-shards5** 启动正式1A `/content/m2a/stage1a_teacher`，必须在Ep1结束复制ep1_best并行下载外传，结束回传teacher权重/评估/摘要/日志。
