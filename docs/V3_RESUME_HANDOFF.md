@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 18:24（Asia/Shanghai）
+> 更新时间：2026-12-20 18:34（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -228,3 +228,12 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - 已把“仅2026年”偏差提交Gemini裁决；它写 `docs/V3_M2A_DATASET_REVIEW.md`：**选A — ACCEPT & GO，接受15k全2026为M2-A，不重提**。理由规则同质/最新策略/样本量足够/机会成本，无损衔接M2-B：后续必须复用既有SQLite dedup并**逐年独立调用**（2025、2024未动用，每年独立limit/prefix如ms25_/ms24_），固定M2 test锚点test_0000..0007与test_ms_0000..0006不可变。
 - 最新上传：`m2_upload_majsoul_github.py`后台job `win-bash-1bff3b631f344aab`，log `_artifacts/m2_upload_majsoul_github.log`，state `_artifacts/m2_transfer_release.json`。18:24 part00 uploaded，part01第一次ProxyError→脚本删除starter并attempt2重传中。**等ALL_UPLOADED 9/total_assets17再让Colab下载**，期间注意T4 keepalive（最后CUA活动18:10，需要时发echo T4_KEEPALIVE）。
 - 放行正式1A两道门：①Colab下载新9卷重组校验sha+解压，精确计数train116/val16/test15；②Gemini §4 的2-in-1 eval：smoke teacher、`--split test --max-samples2048 --report-by-source`，证by_source tenhou/majsoul各2048/illegal0。通过后删除Colab `/content/m2a_gpu_smoke/teacher/teacher_v3_stage1.pt`，按Runbook §4.2 **log-every-shards5** 启动正式1A `/content/m2a/stage1a_teacher`，必须在Ep1结束复制ep1_best并行下载外传，结束回传teacher权重/评估/摘要/日志。
+
+### 7.9 round11续：上传/下载/双源门禁全部通过；正式1A已启动在跑
+
+- 18:29雀魂9卷上传完成：`ALL_UPLOADED 9 total_assets 17`，exit0（part07曾ProxyError→重传成功；08小卷一次过）。随后Colab `git pull --ff-only`到`54af7d4`，下载9卷重组 `/content/v3_majsoul15k.zip`，SHA256与本地 `0cac...908c`一致，解压后精确 **train116/val16/test15 total147，du1.7G**。
+- **2-in-1门禁通过**：`GATE_RC=0`，overall2048/illegal0/top1.736328125/AUC.969407784019304；`by_source.tenhou samples2048 illegal0 top1.736328125 AUC.969407784019304`；`by_source.majsoul samples2048 illegal0 top1.708984375 AUC.9730364475598304`。证据在Colab `/content/m2a_gpu_smoke/eval_release_gate.{json,log}`。Gemini条件满足。
+- 已删除Colab smoke `/content/m2a_gpu_smoke/teacher/teacher_v3_stage1.pt` 与 `teacher_resume/teacher_v3_stage1.pt`；保留所有日志/摘要/smoke student。
+- **正式1A于18:32左右启动**：后台nohup shell记录`FORMAL_1A_PID=28101`（ps显示为-bash包装，日志显示python子进程工作），`--ckpt-dir /content/m2a/stage1a_teacher --mode teacher --init-from /content/best_v3_stage1_model_only.pt --epochs2 --freeze-opp-epochs2 --batch512 --grad-accum2 --lr5e-4 --opp-lr-scale.005 --weight-decay1e-2 --scheduler cosine --warmup-ratio.05 --min-lr-ratio.05 --w-policy1.0 --w-tenpai1.5 --w-wait3.0 --w-score.3 --score-dropout.15 --val-max-samples0 --save-every-shards10 --log-every-shards5 --skip-test`，stdout/stderr → `/content/m2a/stage1a_teacher/train_1a.log`。**唯一调整log-every-shards5**。
+- 启动后约35s已确认：cuda/AMPTrue，teacher参数量10.80M；8oracle张量随机初始化/285匹配/新optimizer/step0/bestinf/ignored[]；Scheduler cosine total_steps22468 warmup1123 min_lr_ratio.05；Epoch1/2 opp_frozenTrue trainable5.65M；GPU显存1217MiB、util97%。日志正常，尚无5片进度行是正常（约几分钟一行）。详见新 `docs/V3_M2A_STAGE1A_RUN_REPORT.md`（状态RUNNING，后续更新）。
+- **下一轮首要**：`cua`读Chrome T4终端或发命令查看 `/content/m2a/stage1a_teacher/train_1a.log` tail、`pgrep -af train_v3_stage1.py`、nvidia-smi、runtime是否仍连。T4上次交互18:33。**不要重启/重复启动1A**；进程若因idle断开，先截图顶部状态确认，再在保留runtime/文件情况下Reconnect；若新runtime丢失/content，重新下载数据（GitHub release仍17assets）并从0重跑。Ep1完成必须立刻拷贝ep1_best并外传：可用Colab Files面板下载（如果大文件UI慢，写临时tar到/content后右键Download到本机Downloads，再复制到_artifacts）。训练约1.3h/epoch，总2.6h，上次启动18:32预期Ep1≈19:55、结束≈21:15（仅为粗估，以日志为准）。
