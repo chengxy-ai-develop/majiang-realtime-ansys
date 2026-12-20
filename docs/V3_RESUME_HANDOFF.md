@@ -1,7 +1,7 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 16:05（Asia/Shanghai）
-> **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已在工作区实现并在两张真实盘面通过；缺30+多样截图，尚不能宣布M1完整验收。上一阶段15k纯静态条件发布保持不变；T4仍释放。**
+> 更新时间：2026-12-20 16:10（Asia/Shanghai）
+> **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
 
@@ -166,3 +166,4 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - 报告：`docs/V3_STAGE0_SCORE_OCR_REPORT.md`；证据 `_artifacts/v3_stage0/`：01..06 HUD-only PNG、四个snapshot报告（A/B正确、C非法回退、D恢复）、ocr_*结果/验证summary、pytest日志。所有raw全桌面图已清掉只留HUD裁剪。
 - **DoD缺口**：Gemini要求≥30张真实多样截图以算精度；本机只有这两张含完整点数+计数器原图（均本场0、供托1），其它旧图是回放/局部无完整盘面。未观测真实本场>0、供托>1、负分/大分差等；不得宣称98%/95%统计验收，M1未正式关闭但严格回退默认安全。需要补真实截图，或技术决定先推进M2并保留该缺口。
 - 本轮未开始M2训练，未重开Colab。Chrome/T4情况未变（已释放）；本轮仅本地CPU/HUD实机，测试进程和KeepAwakeS0后台已停止。
+- **复核后续（16:08）**：Gemini写 `docs/V3_M1_M2_REVIEW.md`，正式允许M1“工程实现完成、统计验收暂缓”并立即转M2，当前HUD保持Stage0默认启用安全；30+多样截图作为并行保留项。M2先做本地CPU代码Wave1，再按M2-A：30k=15k旧天凤（复用分片，补source_id/索引）+15k雀魂王座2024–2026，~14.4M样本，T4预计1A4.2h+1B4.8h两会话；成功门槛固定15k test Top1≥72.5、opp≥69.0、AUC≥V2、wait≥V2−0.10pp、雀魂独立testTop1≥70。通过再M2-B 60k（A100/L4约5–6h或T4多轮）。只取tenhou-houou+majsoul-throne最新三年，不混Jade。
