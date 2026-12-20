@@ -157,6 +157,16 @@ def test_masked_kl_is_finite_zero_on_match_and_ignores_illegal():
     loss2.backward()
     assert logits.grad is not None and torch.isfinite(logits.grad).all()
 
+    # 标准逐样本尺度：动作维求和后按 batch 平均，再乘 T^2（不是按合法动作总数平均）。
+    student = torch.tensor([[1.0, 0.5, 0.2, 0.0], [0.1, 0.3, 0.7, 0.2]], requires_grad=True)
+    teacher_alt = torch.tensor([[0.2, 0.9, 0.1, 0.3], [0.4, 0.2, 0.1, 0.8]])
+    mask2 = torch.tensor([[1, 1, 1, 0], [1, 0, 1, 0]], dtype=torch.float32)
+    got = masked_policy_kl(student, teacher_alt, mask2, temperature=2.0)
+    logps = torch.log_softmax(student.float() / 2.0, dim=-1)
+    logpt = torch.log_softmax(teacher_alt.float() / 2.0, dim=-1)
+    ref_each = ((logpt.exp() * (logpt - logps)) * mask2).sum(dim=-1).mean() * 4.0
+    assert float(got.detach()) == pytest.approx(float(ref_each), rel=1e-6, abs=1e-7)
+
 
 def test_cosine_warmup_then_decay_to_floor():
     base = [1e-3, 5e-5]
@@ -214,14 +224,17 @@ def test_teacher_distill_smoke_export_is_static_only(tmp_path):
     data_dir = _write_fixture_train_shard(tmp_path, 32)
     p = build_train_parser()
     teacher_dir = tmp_path / "teacher"
+    student_init = tmp_path / "student_init.pt"
+    torch.save({"model": RiichiDecisionNetV3().state_dict()}, student_init)
     at = p.parse_args([
         "--data-dir", str(data_dir), "--ckpt-dir", str(teacher_dir), "--mode", "teacher",
+        "--init-from", str(student_init),
         "--epochs", "1", "--batch-size", "16", "--grad-accum", "1", "--cpu",
         "--skip-test", "--max-steps", "1",
     ])
     ts = train_stage1(at)
     tpath = teacher_dir / "teacher_v3_stage1.pt"
-    assert ts["mode"] == "teacher" and tpath.exists()
+    assert ts["mode"] == "teacher" and tpath.exists() and ts["init_from"] == str(student_init)
     tck = torch.load(tpath, map_location="cpu")
     assert any(k.startswith("oracle_encoder.") for k in tck["model"])
     assert np.isfinite(ts["best_val_loss"])

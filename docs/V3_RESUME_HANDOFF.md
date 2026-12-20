@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 16:15（Asia/Shanghai）
+> 更新时间：2026-12-20 16:23（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -175,3 +175,12 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - 新增 `tests/test_m2_oracle_pipeline.py` 9项，全套 **60 passed,15 warnings,32.83s,0 skipped**。证据 `_artifacts/v3_m2_probe/pytest_wave1_full.log`；报告 `docs/V3_M2_WAVE1_REPORT.md`。
 - **正在跑**：本地后台 `win-bash-52ad3e06e3f94bd5` 执行新脚本提取 `majsoul-throne` 2026→2025→2024，`--games-limit15000 --workers6 --chunk32 --shard-prefix ms_ --reset`，输出 `_artifacts/v3_m2_majsoul15k/shards`，日志 `_artifacts/v3_m2_majsoul15k/extract.log`；配套保活 job `win-bash-7a350f5c57234c6d`。**下一轮先查日志/tail、progress.json、shard数量、dedup.sqlite计数；完成前勿当数据就绪。** 提取完成后还有合并旧15k train/val或双目录、上传/重开Colab T4 GPU smoke→正式M2-A。
 - 注意：后台任务仍在当前会话；不要重复启动同一输出目录，不要删 `_artifacts/v3_m2_majsoul15k`。新训练代码有CPU smoke但GPU AMP长程尚未验证；正式训练前先短GPU smoke。
+
+### 7.4 Gemini M2-A runbook（16:22已落盘）与复核补丁
+
+- `docs/V3_M2A_RUNBOOK.md` 是Gemini写的精确执行手册：先GPU smoke（1A、1B各20步+分源eval+ONNX export）→Session1 1A Teacher→Session2 1B Student→全量分源eval/导出→验收/止损树。
+- 已按runbook补3处（commit见下一条）：仅teacher热启允许缺oracle_encoder；KL改逐样本标准尺度；eval CLI自动识别Teacher ckpt。全套复跑 **60 passed,15 warnings in43.13s,0 skipped**（后台提取争CPU；此前空闲32.83s），报告已更新。
+- 1A参数（Gemini拍板）：`--mode teacher --init-from 15k best模型 --epochs2 --freeze-opp-epochs2 --batch512 --grad-accum2 --lr5e-4 --scheduler cosine --warmup-ratio.05 --min-lr-ratio.05 --w-policy1.0 --w-tenpai1.5 --w-wait3.0 --w-score.3 --score-dropout.15 --val-max-samples0 --save/log-every-shards10 --skip-test`; T4约2.6–2.8h；放行Teacher天凤test Top1≥74.5%(<73止损),illegal0,tenpaiAUC≥.9630。
+- 1B参数：`--mode distill --init-from 15k Static best（不是Teacher） --teacher-ckpt 1A输出 --epochs2 --freeze-opp-epochs1 --batch512 --grad-accum2 --lr5e-4 --opp-lr-scale.005 --scheduler cosine --warmup-ratio.05 --min-lr-ratio.05 --kl-temp2 --w-policy.6 --w-kl.4 --w-tenpai1.5 --w-wait3.0 --w-score.3 --score-dropout.15 --val-max-samples0 --save/log-every-shards10 --skip-test`; Ep1结束复制best→ep1_frozen_best.pt；T4约4.8–5.2h。最终M2-A红线/升级条件/回滚见runbook §5，必须两源全量test分源评估。
+- 关键陷阱：正式训练必须 `--val-max-samples 0`，否则sorted val先全量天凤只截前10万看不到雀魂；`--init-from`与`--resume`互斥，断点续则去掉init-from加resume。
+- 提取进展（16:23）：majsoul-throne-2026已处理1024场/3个train_ms分片共300k样本，速度约2.8场/s（+压缩写盘），仍未完。等提取完成后按runbook建 `/content/v3_m2_combined`，绝不能把test放进训练。

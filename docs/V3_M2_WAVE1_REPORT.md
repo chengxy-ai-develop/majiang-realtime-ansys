@@ -3,7 +3,7 @@
 - 日期：2026-12-20（Asia/Shanghai）
 - 依据：`docs/V3_NEXT_STAGE_PLAN.md`、`docs/V3_M1_M2_REVIEW.md`（Gemini 直接评审）
 - 范围：纯本地 CPU 代码与 smoke；不开新的 Colab runtime、不改已发布 ONNX
-- 当前结果：**代码管线与本地 smoke 已跑通；全量测试 60 passed / 0 skipped；正在本地后台提取 M2-A 的15k雀魂王座分片（未完成，不能当训练数据已就绪）。**
+- 当前结果：**代码管线与本地 smoke 已跑通；全量测试 60 passed / 0 skipped；Gemini 复核的3处修正已合入（见第2.3节、`V3_M2A_RUNBOOK.md`）；正在本地后台提取 M2-A 的15k雀魂王座分片（未完成，不能当训练数据已就绪）。**
 
 ## 1. 多源提取与去重（`training/dedup_index.py` + `extract_v3_shards.py`）
 
@@ -54,7 +54,7 @@
 
 ### 2.2 损失实现细节
 
-- `masked_policy_kl` 对 `student_logits/T` 与 `teacher_logits/T` 分别 log-softmax，只在 `legal_mask>0.5` 上平均，乘 `T^2`。非法位的 logits 改动不影响损失；测试覆盖 same-logits→0、非法位大干扰仍无关、梯度有限。
+- `masked_policy_kl` 对 `student_logits/T` 与 `teacher_logits/T` 分别 log-softmax；每个样本只保留合法动作、在动作维求和，再对batch逐样本平均，乘 `T^2`（标准KL尺度，`w_policy0.6/w_kl0.4`才是真实60/40平衡）。非法位 logits 改动不影响损失；测试覆盖same-logits→0、非法位大干扰仍无关、梯度有限，以及逐样本参考公式数值一致。
 - distill 总损失：Stage1 监督项（配置权重）`+ w_kl * masked_policy_kl`。教师 `eval()+requires_grad=False+no_grad`，Student 仍受原Stage1损失与蒸馏联合更新。
 - `eval_v3.py` 自动识别 Teacher 并加载 `oracle_feats`；Student/旧模型调用签名不变。新增 `--source tenhou|majsoul|all` 与 `--report-by-source`，旧分片缺 `source_id` 视为天凤0。
 - 所有 checkpoint 附 `mode`；resume要求mode一致，避免把Student误恢复到Teacher。
@@ -72,7 +72,15 @@
   8. `--init-from`重置global_step/best_val_loss并应用cosine。
   9. 真实fixture上Teacher 1步→冻结→Student蒸馏1步；best ckpt无 `oracle_encoder.*`；ONNX导出成功且仅8输入/7输出、无 `oracle_feats`。
 - 全量（含旧51）：**60 passed, 15 warnings in 32.83s，0 skipped**；日志 `_artifacts/v3_m2_probe/pytest_wave1_full.log`。
+- Gemini复核后3处修正（见2.3）合入后全套复跑仍 **60 passed, 15 warnings in 43.13s, 0 skipped**；当时后台提取占用6核，耗时比空闲时高属预期。日志 `_artifacts/v3_m2_probe/pytest_wave1_final_after_review.log`。
 - 运行依赖：本地`.venv`没有`huggingface_hub`，已安装2.8.0；它只用于Colab/本地HF路径，不改变训练测试依赖。
+
+### 2.3 Gemini 复核后的三处精确修正
+
+Gemini 写 `docs/V3_M2A_RUNBOOK.md` 时发现并已在本轮修正：
+1. `--init-from`：`mode=teacher` 时若仅缺 `oracle_encoder.*`（Student→Teacher热启）现予放行并打印随机初始化张量数；其它任何缺键仍报错。测试已改为从随机Student ckpt热启Teacher并再蒸馏。
+2. `masked_policy_kl`：从“按全部合法动作总数平均”改为“逐样本合法动作求和→batch平均→乘T²”，避免KL被缩小约10×；与-runbook的`--w-policy0.6 --w-kl0.4`匹配。
+3. `eval_v3.py main()`：从state_dict键自动检测`oracle_encoder.*`并实例化Teacher，因此CLI可直接全量分源评估`teacher_v3_stage1.pt`。
 
 ## 4. 正在进行的下一步与边界
 

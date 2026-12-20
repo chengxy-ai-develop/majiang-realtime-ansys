@@ -95,7 +95,8 @@ def masked_policy_kl(
     log_ps = F.log_softmax(student_logits.float() / temperature, dim=-1)
     log_pt = F.log_softmax(teacher_logits.float() / temperature, dim=-1)
     per_action = (log_pt.exp() * (log_pt - log_ps)) * mask.float()
-    return per_action.sum() / mask.float().sum().clamp_min(1.0) * (temperature ** 2)
+    # 标准逐样本 KL 尺度：先在动作维求和，再对 batch 平均；最后乘 T^2。
+    return per_action.sum(dim=-1).mean() * (temperature ** 2)
 
 
 def _estimate_epoch_optimizer_steps(shard_paths: List[Path], batch_size: int, grad_accum: int) -> int:
@@ -169,7 +170,16 @@ def train_stage1(args: argparse.Namespace) -> dict:
         usable = {k: v for k, v in state.items() if k in expected and tuple(v.shape) == tuple(expected[k].shape)}
         ignored = sorted(set(state) - set(usable))
         missing = sorted(set(expected) - set(usable))
-        if missing:
+        missing_non_oracle = [k for k in missing if not k.startswith("oracle_encoder.")]
+        if args.mode == "teacher" and missing and not missing_non_oracle:
+            new_oracle_tensors = sum(
+                1 for name, _ in model.named_parameters() if name.startswith("oracle_encoder.")
+            )
+            print(
+                f"[init-from] Oracle Teacher 热启：{new_oracle_tensors} 个 oracle_encoder 参数张量保持随机初始化",
+                flush=True,
+            )
+        elif missing:
             raise ValueError(f"--init-from 缺少学生模型权重键: {missing[:8]}")
         model.load_state_dict(usable, strict=False)
         print(

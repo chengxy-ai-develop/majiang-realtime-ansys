@@ -317,9 +317,10 @@ def main():
     args = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = RiichiDecisionNetV3().to(device)
     ck = torch.load(args.ckpt, map_location=device)
     state_dict = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+    is_teacher_ckpt = any(k.startswith("oracle_encoder.") for k in state_dict)
+    model = (RiichiDecisionTeacherV3() if is_teacher_ckpt else RiichiDecisionNetV3()).to(device)
     model.load_state_dict(state_dict)
 
     shards = sorted(Path(args.data_dir).glob(f"{args.split}_*.npz"))
