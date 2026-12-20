@@ -18,7 +18,7 @@
 | Frozen 全量 test | Top-1 69.6384%（<69.93 硬门槛）、AUC 0.9631405587≈V2、wait Top-5 59.3268%；读牌河安全但策略不达标 |
 | 分支 B 低 LR 重试 | 从 frozen、新目录/全新 AdamW，opp lr=5e-6，w_tenpai=1.5、w_wait=3.0；新增 5,659 步，73.89 min；val top1 71.9160%，AUC 0.9634014379 |
 | 最终候选全量 test | Top-1 **71.6763%**、Top-3 95.2109%、赤5 54.4987%、对手立直 68.1412%、illegal=0；AUC **0.9631688238**（V2 +2.856e-5）；wait Top-5 **59.1670%** |
-| 验收判定 | 工程红线通过；策略硬门槛通过；**读牌河豁免的 wait Top-5 仍差 0.006414 pp（约 19.1/297,928 命中）**。准确状态为 near-pass / 未正式通过；不能写成“全面达标”。 |
+| 验收判定 | 工程数值项（illegal/parity/延迟）与策略硬门槛通过；**读牌河豁免的 wait Top-5 仍差 0.006414 pp（约 19.1/297,928 命中）**；新候选 HUD 自动识别/界面回归未重测（未推广候选）。准确状态为 near-pass / 未正式通过；不能写成“全面达标”。 |
 | 建议候选 | `/content/ckpt_v3_15k_lowlr` 的最终 low-LR 模型 = 本地 `_artifacts/v3_15k/lowlr/selected_artifacts/best_v3_stage1_model_only.pt` 和 `decision_v3_stage1.onnx`；待人工决定接受微小差/继续/回滚。**未改动 HUD 默认或把候选复制为自动加载的正式 ONNX。** |
 
 ### 为什么不是首轮 Ep2
@@ -119,7 +119,7 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 
 ## 5. 下一步选项（等待用户决策）
 
-1. **条件接受/发布候选 low-LR**：工程与策略均通过、AUC与wait Top-3反超/持平V2、wait Top-5只差0.006414pp。若用户明确接受该极差，可把 `decision_v3_stage1.onnx` 复制为 `riichi_tactical_hud/decision_v3_stage1.onnx` 并做HUD真实截图/回归；报告里必须保留严格未通过事实。
+1. **条件接受/发布候选 low-LR**：工程数值项与策略均通过、AUC与wait Top-3反超/持平V2、wait Top-5只差0.006414pp。若用户明确接受该极差，可把 `decision_v3_stage1.onnx` 复制为 `riichi_tactical_hud/decision_v3_stage1.onnx` 并做HUD自动识别/真实截图回归；报告里必须保留严格未通过事实。
 2. **继续更保守算法探索**：从 low-LR 最终权重另起新目录、新优化器，考虑更低 opp LR/更短步数/更强读牌河辅助权重，并用同 test 全量阈值严格判定；不要再耗一轮重跑既有实验，先汇报实验设计。
 3. **正式回滚 frozen**：读牌河与V2逐位一致，但策略Top-1/立直等未过硬门槛；如回滚必须按策略未达标记录并补导出 frozen ONNX/回归，不得写成全面达标。
 4. **不要删除** `best_ep1_frozen.pt`、首轮 Ep2对照、低LR候选或任何已有artifacts/归档。
