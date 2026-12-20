@@ -52,8 +52,17 @@
 - `by_source.tenhou.samples=4096`；`by_source.majsoul.samples=0`且不会报错。**由于雀魂数据尚未上传，此处尚不能算完整双源smoke验收**；新数据汇合后须重跑一条含非零天凤和雀魂的 `--report-by-source`。
 - 本地仅保留日志/JSON/截图；43MB级smoke权重在Colab runtime，正式训练不会使用它们，也不得替代线上15k模型。
 
+## 5.1 额外验证：CUDA AMP下Teacher/Distill断点续训（round10）
+
+为降低1A/1B长跑断连风险，在T4上把两套smoke checkpoint目录复制后各验证了一次 `--resume`：
+
+- **Teacher**：日志打印 `已恢复断点: epoch=0, next_shard=0, step=20, best_val=1.65974`，随后在`--epochs2 --total-train-steps22 --max-steps22`下继续到step22；loss1.5807、lr2.5e-5、val_loss1.6594、illegal0、AUC.955701，退出码0。
+- **Distill**：重新传入并冻结原smoke Teacher，日志打印恢复step20/best_val1.35487，继续到step22；loss1.3242、**kl=0.0168**（有限正）、val_loss1.3547、top1.7156、illegal0、AUC.955699，退出码0。
+- 两条路径均成功恢复了模型、optimizer、GradScaler、global_step/best_val_loss并用cosine继续；日志与摘要已加入`_artifacts/v3_m2_gpu_smoke/m2a_gpu_smoke_evidence.tar.gz`（`teacher_resume.log`/`student_resume.log`及对应summary）。
+- 这两个smoke用`--max-steps`在分片中途停止，续训从该分片起点重放（RNG未持久化，不能声称bit-exact）。正式长训的`save_every_shards10`按完整分片边界落盘，断连应使用最后完整分片的last ckpt `--resume`；本次结果证明CUDA/AMP状态恢复与两种mode可继续优化，并非正式训练结果。
+
 ## 6. 结论与下一步
 
 核心 GPU smoke **通过**：1A/1B CUDA AMP正常、Teacher热启/冻结/蒸馏有效、KL有限正值、1B解冻峰值4.82GiB、ONNX parity/CPU延迟达标、eval CLI可用。当前唯一未完成的smoke项是“双源都非空的by_source评估”，受雀魂提取未完成所限；待15k提取完→总验收→Colab下载新分片后立即补做，然后启动正式1A（Session1）。
 
-本地证据目录 `_artifacts/v3_m2_gpu_smoke/`：`m2a_gpu_smoke_evidence.tar.gz`（最终版3171 bytes，从Colab Files下载）、解压后的 `m2a_gpu_smoke/`日志/四份train_summary json与 `mem_used.txt`/`teacher_mem_used.txt`、四张终端截图 `screenshot_1a_success.webp` / `screenshot_1b_mempeak.webp` / `screenshot_teacher_mempeak.webp` / `screenshot_onnx_export.webp`。Colab实时日志仍在 `/content/m2a_gpu_smoke/` 与 `/content/m2a_smoke_logs.tar.gz`。
+本地证据目录 `_artifacts/v3_m2_gpu_smoke/`：`m2a_gpu_smoke_evidence.tar.gz`（round10最终版3648 bytes，从Colab Files下载）、解压后的 `m2a_gpu_smoke/`日志/六份train_summary json与 `mem_used.txt`/`teacher_mem_used.txt`、四张终端截图 `screenshot_1a_success.webp` / `screenshot_1b_mempeak.webp` / `screenshot_teacher_mempeak.webp` / `screenshot_onnx_export.webp`。Colab实时日志仍在 `/content/m2a_gpu_smoke/` 与 `/content/m2a_smoke_logs.tar.gz`。

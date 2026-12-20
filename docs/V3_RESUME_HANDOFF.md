@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 17:09（Asia/Shanghai）
+> 更新时间：2026-12-20 17:14（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -212,3 +212,9 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - 持久化裁决：1A接受直接写 `/content/m2a/stage1a_teacher`，不强制Drive/不频传129MB last；但Ep1结束(~1.3h)要复制 `best_v3_stage1.pt→ep1_best.pt`并外传本地；1A结束第一时间回传 `teacher_v3_stage1.pt`、`train_summary_v3_stage1.json`、`eval_test_teacher_by_source.json`、`train_1a.log`并核SHA256。1B Session2若仍无Drive，Ep1必须外传 `ep1_frozen_best.pt`43MB和`last_v3_stage1.pt`129MB。
 - 正式1A超参锁定Runbook§4.2（2Ep/freeze2/batch512/accum2/lr5e-4/opplrscale.005/wd1e-2/cosine warmup.05 min.05/w_policy1/tenpai1.5/wait3/score.3/score_dropout.15/val-max0/save-every-shards10），唯一微调 `--log-every-shards 5`（118片约3.5min一行）。必须 `tee /content/m2a/stage1a_teacher/train_1a.log`。开正式1A前移走或删除 `/content/m2a_gpu_smoke/teacher/teacher_v3_stage1.pt`，防1B误用smoke Teacher（日志/JSON保留）。
 - 已写好并在语法上验证两个待用脚本（gitignored artifacts）： `_artifacts/m2_pack_majsoul.py` 在提取完成+validator通过后执行→把ms npz硬链接到本地combined、写`meta_majsoul15k.json`、生成ZIP_STORED归档+sha256+100MiB分卷到`_artifacts/m2_upload_majsoul_parts/`及`archive_manifest.json`；`_artifacts/m2_upload_majsoul_github.py`复用GitHub release id489840878上传`majsoul15k.partNN`并合并记录`_artifacts/m2_transfer_release.json`，对超时/422通过查询asset状态确认重试。待本地提取完成并audit通过再运行，不要在提取未完时打包。
+
+### 7.7 round10：T4额外验证Teacher/Distill断点续训，均exit0
+
+- 在Colab复制 smoke目录验证 `--resume`：Teacher从step20恢复到step22（`--epochs2 --total-train-steps22 --max-steps22`），日志恢复epoch0/next_shard0/step20/best_val1.65974，继续loss1.5807/val_loss1.6594/AUC.955701/illegal0，RC0。Distill同理重新传并冻结smoke Teacher、解冻Student，恢复step20/best_val1.35487→step22 loss1.3242/**kl.0168**/val_loss1.3547/top1.7156/illegal0，RC0。说明CUDA AMP下optimizer/scaler/step/best恢复及两mode续训可用；注意smoke中途停止从分片起点重放、RNG未持久化，不声称bit-exact；正式save-every-shards10在完整分片边界落盘后resume。
+- 已把两条续训日志/摘要并入本地 `_artifacts/v3_m2_gpu_smoke/m2a_gpu_smoke_evidence.tar.gz`（最终3648 bytes，round10证据），docs/V3_M2A_GPU_SMOKE_REPORT.md新增§5.1。Colab原smoke目录下新增 `teacher_resume/`、`student_resume/`及日志；正式1A仍应按Gemini要求移走原smoke `teacher/teacher_v3_stage1.pt`，更不能拿resume的smoke权重当正式模型。
+- 提取仍在继续，17:13:27已处理8000场/train_ms累计2.9M/35个ms分片；预计还需~50min。继续等；不重复启提取，不删/tmp。下一轮可先查日志/进程，若进程死保留产物勿盲目reset。
