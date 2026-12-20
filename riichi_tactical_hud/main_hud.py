@@ -48,10 +48,23 @@ from PySide6.QtWidgets import (
 
 from risk_engine import OPP_SEATS, RiskAnalysisEngine
 from tile_utils import YOLO_37_NAMES, tile_label_cn
-from vision_engine import VisionPipelineV3, capture_clipboard_bgr, capture_screen_bgr
+from vision_engine import (
+    VisionPipelineV3,
+    apply_manual_score_edit,
+    capture_clipboard_bgr,
+    capture_screen_bgr,
+)
 
 APP_DIR = Path(__file__).resolve().parent
 SNAPSHOT_DIR = APP_DIR / "snapshots"
+SCORE_FIELDS = (
+    ("bottom", "自家"),
+    ("right", "下家"),
+    ("top", "对家"),
+    ("left", "上家"),
+    ("honba", "本场"),
+    ("riichi_sticks", "供托"),
+)
 
 DARK_CYBER_QSS = """
 QMainWindow, QWidget#RootWidget {
@@ -116,6 +129,14 @@ QPushButton#TileCardBtn:hover {
     background-color: #1C2A47;
 }
 QLabel#Capsule {
+    background-color: #18233A;
+    border: 1px solid #2A3E66;
+    border-radius: 6px;
+    padding: 3px 8px;
+    color: #9EE6FF;
+    font-weight: 600;
+}
+QPushButton#ScoreCapsule {
     background-color: #18233A;
     border: 1px solid #2A3E66;
     border-radius: 6px;
@@ -539,6 +560,25 @@ class TacticalHudWindow(QMainWindow):
         status_row.addWidget(self.lbl_telemetry)
         main_lay.addLayout(status_row)
 
+        # 2b. Stage 0 场况胶囊（OCR 值点击可手改；异常时标黄并回退平场）
+        score_row = QHBoxLayout()
+        score_row.setSpacing(8)
+        self.score_buttons: Dict[str, QPushButton] = {}
+        for field, label_cn in SCORE_FIELDS:
+            btn = QPushButton(f"{label_cn}: --")
+            btn.setObjectName("ScoreCapsule")
+            btn.setToolTip("点击手动修正；校验通过后 20ms 内重算")
+            btn.clicked.connect(
+                lambda _=False, f=field: self._edit_score_field(f)
+            )
+            score_row.addWidget(btn)
+            self.score_buttons[field] = btn
+        score_row.addStretch()
+        self.lbl_score_hint = QLabel("场况 OCR: 待分析")
+        self.lbl_score_hint.setStyleSheet("color: #8EA8CC; font-size: 12px;")
+        score_row.addWidget(self.lbl_score_hint)
+        main_lay.addLayout(score_row)
+
         # 3. 三家威胁雷达卡片（下家 / 对家 / 上家）
         opp_row = QHBoxLayout()
         opp_row.setSpacing(10)
@@ -782,6 +822,7 @@ class TacticalHudWindow(QMainWindow):
         self.lbl_dora.setText(f"宝牌指示: {doras}")
         sw = state.get("seat_winds", {}).get("bottom", "--")
         self.lbl_wind.setText(f"自风: {sw}")
+        self._update_score_capsules(state)
 
         # 2. 性能遥测
         avg_ms = sum(self.latency_hist) / max(len(self.latency_hist), 1)
@@ -867,6 +908,10 @@ class TacticalHudWindow(QMainWindow):
             json.dumps({"board_state": state, "timings": timings, "risk_summary": {
                 "is_mock": report["is_mock"],
                 "model_version": model_ver,
+                "score_valid": bool(state.get("score_valid", False)),
+                "scores": state.get("scores", {}),
+                "honba": state.get("honba", 0),
+                "riichi_sticks": state.get("riichi_sticks", 0),
                 "opponents": {k: {"tenpai_pct": v["tenpai_pct"], "top_waits": v["top_waits"]} for k, v in report["opponents"].items()},
                 "recommend_safe": report["recommend_safe"],
                 "recommend_balanced": report["recommend_balanced"],
@@ -876,6 +921,92 @@ class TacticalHudWindow(QMainWindow):
         self.mini_hud.update_summary(report, timings["total_ms"])
         mock_tip = " [当前为 Mock 演示模式，放入 V3/V2 ONNX 自动切换真模型]" if report["is_mock"] else f" [{self.risk.backend_name}]"
         self.lbl_status.setText(f"分析完成 ({timings['total_ms']:.0f} ms){mock_tip}")
+
+    def _update_score_capsules(self, state: dict):
+        scores = state.get("scores") if isinstance(state.get("scores"), dict) else {}
+        valid = bool(state.get("score_valid", False))
+        meta = state.get("score_ocr") if isinstance(state.get("score_ocr"), dict) else {}
+        normal_style = (
+            "QPushButton#ScoreCapsule { background-color: #102B2B; border: 1px solid #13A08C;"
+            " border-radius: 6px; padding: 3px 8px; color: #9EE6FF; font-weight: 600; }"
+        )
+        invalid_style = (
+            "QPushButton#ScoreCapsule { background-color: #332814; border: 1px solid #FFB300;"
+            " border-radius: 6px; padding: 3px 8px; color: #FFE08A; font-weight: 600; }"
+        )
+        for field, label_cn in SCORE_FIELDS:
+            value = scores.get(field) if field in ("bottom", "right", "top", "left") else state.get(field)
+            suffix = "根" if field == "riichi_sticks" and isinstance(value, int) else ""
+            if isinstance(value, int) and not isinstance(value, bool):
+                text = f"{label_cn}: {value}{suffix}"
+            else:
+                text = f"{label_cn}: ?"
+            btn = self.score_buttons[field]
+            btn.setText(text)
+            btn.setStyleSheet(normal_style if valid else invalid_style)
+            if valid:
+                tip = "OCR 通过四人点数 + 供托 × 1000 = 100000 守恒校验；点击可手改"
+                if meta.get("inferred_riichi_sticks"):
+                    tip += "（供托由点数缺口反推）"
+                if meta.get("manual_override"):
+                    tip += "（已手动修正）"
+                btn.setToolTip(tip)
+            else:
+                reason = meta.get("reason", "no_ocr_result")
+                btn.setToolTip(
+                    f"OCR 未通过场况校验（{reason}），V3 已回退 score_valid=False 平场；点击可手改"
+                )
+        if valid:
+            self.lbl_score_hint.setText("场况 OCR: 守恒 ✓")
+            if meta.get("inferred_riichi_sticks"):
+                self.lbl_score_hint.setText("场况 OCR: 守恒 ✓（供托反推）")
+            if meta.get("manual_override"):
+                self.lbl_score_hint.setText(self.lbl_score_hint.text() + "·手改")
+            self.lbl_score_hint.setStyleSheet("color: #38D996; font-size: 12px;")
+        else:
+            self.lbl_score_hint.setText("场况 OCR: 校验失败·已回退平场，可点击数字手改")
+            self.lbl_score_hint.setStyleSheet("color: #FFB300; font-size: 12px;")
+
+    def _edit_score_field(self, field: str):
+        if self.last_state is None:
+            return
+        labels = dict(SCORE_FIELDS)
+        if field in ("bottom", "right", "top", "left"):
+            scores = self.last_state.get("scores")
+            if not isinstance(scores, dict):
+                scores = {}
+            current = scores.get(field)
+            if not isinstance(current, int):
+                current = 25000
+            title = f"手动修正{labels[field]}点数"
+            prompt = (
+                f"将{labels[field]}点数改为（100 的整数倍；四人点数+供托×1000 必须=100000）："
+            )
+            value, ok = QInputDialog.getInt(self, title, prompt, current, -999900, 999900, 100)
+        else:
+            current = self.last_state.get(field, 0)
+            if not isinstance(current, int):
+                current = 0
+            if field == "honba":
+                title, prompt = "手动修正本场", "本场数（0–20）："
+                value, ok = QInputDialog.getInt(self, title, prompt, current, 0, 20, 1)
+            else:
+                title, prompt = "手动修正供托", "场上立直棒根数（0–12）："
+                value, ok = QInputDialog.getInt(self, title, prompt, current, 0, 12, 1)
+        if not ok:
+            return
+        result = apply_manual_score_edit(self.last_state, field, int(value))
+        self._recompute_risk_only()
+        elapsed = self.last_report["timings"]["risk_total_ms"] if self.last_report else 0.0
+        if result["valid"]:
+            self.lbl_status.setText(
+                f"已手动修正{labels[field]}并重算（耗时 {elapsed:.1f} ms）；score_valid=True"
+            )
+        else:
+            self.lbl_status.setText(
+                f"已手动修正{labels[field]}并重算（耗时 {elapsed:.1f} ms）；"
+                f"校验未通过({result['reason']})，score_valid=False 已回退平场"
+            )
 
     def _edit_hand_tile(self, idx: int, old_token: str):
         if self.last_state is None:

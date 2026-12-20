@@ -1,11 +1,12 @@
 # V3 决策模型 HUD 接入说明（T6）
 
-## 0. 当前发布状态（2026-12-20 15:45 更新）
+## 0. 当前发布状态（2026-12-20 16:05 更新）
 
 - 本机 HUD 目录已放入正式 15k **Stage 1 条件发布版（Conditional Release）**：`decision_v3_stage1.onnx`，43,465,965 bytes，SHA-256 `dafa317788437f130634ff7690f56599b67f32fe57e9866aaf585e4e31ea69e1`。它会在下一次启动时优先自动加载（`Risk:V3-CPU`；有 DirectML 时可为 `V3-DirectML`）。
 - 依据：Gemini 桌面会话「立直麻将决策模型评审」在 2026-12-20 的独立裁决（`docs/V3_15K_DECISION_MEMO.md`）。低 LR 候选的 wait Top-5 `59.16698%` 仍比 V2 豁免线 `59.17339%` 低 `0.006414 pp`、绝对目标 60% 未达；选择它意味着**条件发布**，不是无保留全面达标。
 - 实机验证：两张真实 1920×1080 雀魂截图自动加载、V3 推荐、卡片概率/ΔQ、Top-1 金框、点击改牌约 13 ms 重算、MiniHudBar 与 `risk_summary` JSON 全部通过；全量测试 24 passed / 0 skipped。详情与证据索引见 `docs/V3_15K_HUD_RELEASE_REPORT.md`。
 - 实机另修复了 `save_snapshot()` 对报告中 `river_set` (`set`) 无法 JSON 序列化的问题：现在按稳定顺序写为列表，并新增回归测试；模型推理、特征或 UI 展示语义未改。
+- **Stage 0 场况闭环已实现（M1，待更大截图集验收）**：`vision_engine.py` 从中央点数盘读取四家点数、从左上读取本场/供托，经 `sum(scores)+riichi_sticks*1000==100000` 硬校验后写入 `scores/honba/riichi_sticks/score_ocr/score_valid`。HUD 新增六个可点击场况胶囊；不合法时标黄、`score_valid=False` 回退平场，手改合法后约 12–15 ms 重算。现有两张1920×1080真实盘面四家点数、本场0、供托1全部正确，详见 `docs/V3_STAGE0_SCORE_OCR_REPORT.md`；不同本场/供托/皮肤样本覆盖仍不足，不能宣称统计学准确率验收。
 
 ## 1. 模型放置位置与自动识别顺序
 
@@ -45,8 +46,8 @@ HUD 界面变化：
 
 ## 4. 已知边界（Stage 1 阶段）
 
-- **Q / V / aux_score 头尚未训练**：Stage 1 仅训练 37 维切牌策略头与三家辅助听牌/待牌头，`q`/`delta_q`/`v3_value`/`v3_aux_score` 当前为占位输出，待 Stage 2/3 离线强化学习与微调后再具决策参考意义。
-- **点数 / 本场 / 供托 OCR 尚未接入**：`vision_engine.py` 当前不提取四家点数，V3 观测自动回退至 `score_valid=False` 与平场默认值（25000）。
+- **Q1 / Q2 / V 头尚未训练；`aux_score` 有监督但非 RL 价值**：Stage 1 的损失只直接训练切牌策略、三家辅助听牌/待牌与 `aux_score` 的 Huber 终局分差回归；`q1/q2/v` 从未进入 Stage 1 损失，所以 HUD 的 `q`/`delta_q`/`v3_value` 仍是占位输出，不能当真实收益价值。`v3_aux_score` 是 Stage 1 有监督分差预测，不是 IQL 的 Q/V，也不是胜率。
+- **Stage 0 场况 OCR 已接入但覆盖有限**：`vision_engine.py` 已读取四家点数/本场/供托并支持值守恒、供托差值反推、异常回退与 HUD 手改；当前只在两张完整1080p真实盘面（本场均0、供托均1）逐字段核对，尚缺其它本场/供托/窗口化/皮肤样本，不能声称全面精度验收。
 - **动作空间边界**：当前 37 维动作空间仅覆盖切牌决策，吃/碰/杠/立直与食替（Kuikae）规则不在本模型动作空间内。
 
 ## 5. 本地运行依赖备注

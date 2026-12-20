@@ -1,7 +1,7 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 15:45（Asia/Shanghai）
-> **当前状态：15k 训练/评估/归档完成；严格数值验收仍为 near-pass。Gemini 桌面会话已独立裁决接受低 LR 候选为「Stage 1 条件发布版（Conditional Release）」，不重开 T4。该 ONNX 已部署到本地 HUD 并完成自动识别、全量测试、两张真实雀魂截图、改牌重算、MiniHudBar 与 JSON 回归；Colab runtime 已删除并确认 0 active sessions，T4 已释放。**
+> 更新时间：2026-12-20 16:05（Asia/Shanghai）
+> **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已在工作区实现并在两张真实盘面通过；缺30+多样截图，尚不能宣布M1完整验收。上一阶段15k纯静态条件发布保持不变；T4仍释放。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
 
@@ -20,8 +20,9 @@
 | 最终候选全量 test | Top-1 **71.6763%**、Top-3 95.2109%、赤5 54.4987%、对手立直 68.1412%、illegal=0；AUC **0.9631688238**（V2 +2.856e-5）；wait Top-5 **59.1670%** |
 | 验收判定 | 工程数值项（illegal/parity/延迟）与策略硬门槛通过；**读牌河豁免的 wait Top-5 仍差 0.006414 pp（约 19.1/297,928 命中）**，绝对60%未达。严格数值仍是 near-pass，不能写成“无保留全面达标”。 |
 | 最终裁决 | Gemini 选择 (a)：接受低 LR 候选为 **Stage 1 条件发布版（Conditional Release）**，不再开 T4/继续追单一 test 阈值；裁决原文 `docs/V3_15K_DECISION_MEMO.md`。 |
-| HUD 落地 | 最终 ONNX 已复制到 `riichi_tactical_hud/decision_v3_stage1.onnx`，SHA-256 `dafa3177…31ea69e1` 精确一致；实机自动显示 `YOLO:CPU / Risk:V3-CPU`。全量测试 **24 passed,7 warnings,0 skipped**；两真实截图/卡片/金框/13ms重算/MiniHudBar/JSON通过。 |
-| 回滚/归档 | 低 LR full ckpt/model-only/ONNX、首轮Ep2对照、frozen `best_ep1_frozen.pt`、原始分片均保留，未删除。后续下一阶段为 Stage0 OCR 或 Stage2 IQL（尚未开始）。 |
+| HUD 落地 | 最终 ONNX 已复制到 `riichi_tactical_hud/decision_v3_stage1.onnx`，SHA-256 `dafa3177…31ea69e1` 精确一致；实机自动显示 `YOLO:CPU / Risk:V3-CPU`。发布版回归时24 passed/0 skipped；当前加入Stage0新增27用例后总 **51 passed, 0 skipped**。 |
+| 新路线 M1 | Stage0 OCR+HUD场况闭环已实现：两真实原图四家点数/本场/供托逐项正确，`score_valid=True`；手改不守恒标黄回退平场→改回恢复。详细缺口见文末第7节。 |
+| 回滚/归档 | 低 LR full ckpt/model-only/ONNX、首轮Ep2对照、frozen `best_ep1_frozen.pt`、原始分片均保留，未删除。下一正式大里程碑 M2，尚未开始训练。 |
 
 ### 为什么不是首轮 Ep2
 
@@ -131,7 +132,7 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 1. **已完成：条件接受并发布 low-LR**。Gemini 裁决选 (a)，不再征询用户；ONNX已部署HUD、回归通过。详见 `majiang-realtime-ansys/docs/V3_15K_HUD_RELEASE_REPORT.md`。对外措辞必须保留“Stage 1 条件发布版（Conditional Release）”及wait差0.006414pp/绝对<60%事实。
 2. **未选 (b) 回滚 frozen**：它只是读牌河安全归档；策略Top-1/立直/赤5不达硬门槛，不能发布为达标版。
 3. **未选 (c) 重开 T4 补训**：Gemini 认为0.006414pp属噪声且继续压opp LR易破对手立直仅余+0.2312pp的裕量，已明确不再补训。后续不要自行重跑旧实验。
-4. **下一阶段选项（尚未开始）**：按 Gemini 裁决转向 Stage 0 点数/本场/供托 OCR 或 Stage 2 IQL。下一轮若跨目标 re-seed，把 `best_val_loss` 初始化为 `float('inf')`。**不要删除** `best_ep1_frozen.pt`、首轮 Ep2对照、低LR候选或任何已有artifacts/归档。
+4. **后续路线（已由Gemini重新拍板）**：见文末第7节。15k条件发布仍只是纯静态基线，不是终点；下一轮若跨目标 re-seed，把 `best_val_loss` 初始化为 `float('inf')`。**不要删除** `best_ep1_frozen.pt`、首轮 Ep2对照、低LR候选或任何已有artifacts/归档。
 
 ---
 
@@ -140,3 +141,28 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - 删 runtime 前已确认最终 low-LR 归档（142MB）与阶段AB归档（含frozen113MB）本地完整下载、ZIP完整性/关键哈希通过；原始817MB分片归档也已下载并校验精确SHA-256。报告小包与**无活动会话截图证据**已在 `_artifacts/v3_15k/`。随后执行 `Runtime → Disconnect and delete runtime`，顶部变为 **Reconnect**、终端 `[disconnected]`、删除菜单项灰显，**Manage sessions → Active sessions: No active sessions**；临时保持唤醒后台任务已停止。证据：`_artifacts/v3_15k/evidence/runtime_deleted_no_active_sessions.webp`。本轮本地HUD回归后再次确认 **没有重开新 runtime**，临时 HUD 测试进程与显示器保活任务已停止。
 - 后续如重启 Colab：桌面需先解锁；本机显示器息屏但会话未锁时会导致 CUA 截图停滞/新页白屏，**不是锁屏且训练仍在服务端继续**。一次无害鼠标微动可唤醒；可用 `SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED)` 临时保活。不要因画面停在前端而重启runtime/重训，先通过Colab终端看落盘日志。
 - 训练/评估日志最终在 `_artifacts/v3_15k/lowlr/reports/phase1c_lowlr_console.log`、`eval_lowlr_pipeline.log` 与 `stage_ab/reports/`。
+
+---
+
+## 7. 2026-12-20 15:48 之后：按原路线继续推进（当前工作）
+
+### 7.1 Gemini 新裁决
+
+- 用户最新目标：“按照之前定的阶段继续推进，有什么技术决策点和gemini商量即可”。
+- 已直接向桌面会话「立直麻将决策模型评审」发完整上下文（用户质疑只完成简化Stage1、只15k、开源牌谱几千万场）。Gemini 审核代码后写 `majiang-realtime-ansys/docs/V3_NEXT_STAGE_PLAN.md`，明确：
+  - **M1（立即）**：Stage0 四家点数/本场/供托 OCR + HUD 闭环，纯本地 CPU。
+  - **M2（核心）**：封存 `v3-stage1-static-15k`；扩到 **60k–80k半庄（天凤凤凰40–50k + 雀魂王座20–30k）≈29–38M决策步**；补 CosineLR/warmup、区分init-from与resume并重置best_val_loss、1A全信息Teacher 2–3epoch、1B静态Student温度T2蒸馏（建议1冻+2解约）。目标固定15k test top1≥73.0、opp≥70.0、aka5≥57.0，读河≥V2；若1B比纯静态60k提升<+0.3pp先小消融，读河回退>0.20pp锁定frozen ep1。
+  - **M3**：IQL，先补轨迹索引/next与终局复合回报，需60–80k轨迹正式训练；必须离线健康+≥2000半庄镜像牌局统计显著+p<.05/人工复盘，不以离线Q升为准。
+  - **M4**：Rust模拟器自博弈PPO+KL锚定/回读河防遗忘，视M3收益决定。
+- 此前“不再重开T4/不追0.006414pp”仅限15k收口，不再能用来拒绝新阶段。Gemini计划未经改动已落盘；是否加快/扩量等技术决策继续与它商量。
+
+### 7.2 M1 已完成实现（待更广真机验收）
+
+- 代码：`riichi_tactical_hud/vision_engine.py`（Stage0 ROIs/解析/守恒/反推/手改纯函数/`Stage0OcrReader`，与YOLO并行）；`riichi_tactical_hud/main_hud.py`（六场况胶囊可点击手改、异常标黄回退、`risk_summary`补score字段）；`tests/test_stage0_score_ocr.py` 新增27用例。
+- 对原始两张1920×1080盘面：A=南1，自家22500/下家22000/对家37000/上家17500，本场0供托1；B=南3，自家30500/下家20900/对家32100/上家15500，本场0供托1。四家/计数全部正确，`score_valid=True`且obs的`table_global_feats[24]=1.0`。启用后推荐相对平场有小幅变化，证明场况确实进模型（不证明棋力提升；Q/V仍未训练）。
+- 实机手改：合法30500→31500守恒时将供托反推为0根仍valid；改33500→不守恒，六胶囊标黄、`score_valid=False`、V3推荐回旧平场；改回30500自动反推供托1、恢复valid、约12.4ms重算。
+- 缩放/扰动：1600×900与1366×768两原图可valid（供托由缺口反推1）；1280×720漏本场则安全invalid。遮挡/噪声共28例，无一valid-but-wrong（其中1例噪声后仍全部读对并正确valid，其余拒绝）；供托计数遮挡由差值反推valid，本场遮挡则invalid。
+- 测试：`V3_SMOKE_ONNX=riichi_tactical_hud/decision_v3_stage1.onnx pytest -q tests/` **51 passed, 7 warnings, 23.65s, 0 skipped**（Stage0新增27）。
+- 报告：`docs/V3_STAGE0_SCORE_OCR_REPORT.md`；证据 `_artifacts/v3_stage0/`：01..06 HUD-only PNG、四个snapshot报告（A/B正确、C非法回退、D恢复）、ocr_*结果/验证summary、pytest日志。所有raw全桌面图已清掉只留HUD裁剪。
+- **DoD缺口**：Gemini要求≥30张真实多样截图以算精度；本机只有这两张含完整点数+计数器原图（均本场0、供托1），其它旧图是回放/局部无完整盘面。未观测真实本场>0、供托>1、负分/大分差等；不得宣称98%/95%统计验收，M1未正式关闭但严格回退默认安全。需要补真实截图，或技术决定先推进M2并保留该缺口。
+- 本轮未开始M2训练，未重开Colab。Chrome/T4情况未变（已释放）；本轮仅本地CPU/HUD实机，测试进程和KeepAwakeS0后台已停止。

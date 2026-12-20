@@ -8,6 +8,7 @@
 """
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import re
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -38,6 +39,13 @@ RECT_ROIS = {
     "meld_right":   (0.810, 0.130, 0.910, 0.460),
 }
 
+# Stage 0：中央点数盘与左上供托/本场计数（1920x1080 实机图标定，16:9 归一化）
+STAGE0_ROIS = {
+    "scores_panel": (0.4375, 0.3148, 0.5625, 0.4630),
+    "riichi_sticks": (0.0260, 0.1204, 0.0755, 0.1648),
+    "honba":          (0.0990, 0.1204, 0.1510, 0.1648),
+}
+
 DEALER_BADGE_ROIS = {
     "bottom": (0.408, 0.450, 0.448, 0.495),
     "right":  (0.552, 0.450, 0.592, 0.495),
@@ -47,6 +55,8 @@ DEALER_BADGE_ROIS = {
 
 SEAT_ORDER = ["bottom", "right", "top", "left"]
 WIND_ORDER = ["东", "南", "西", "北"]
+_SCORE_RE = re.compile(r"^-?\d{3,6}$")
+_COUNTER_RE = re.compile(r"[xX×✕*＊]\s*(\d{1,2})\s*$")
 
 
 def select_ort_providers() -> Tuple[List[str], str]:
@@ -132,6 +142,135 @@ def detect_dealer_seat(bgr: np.ndarray) -> str:
 def infer_seat_winds(dealer: str) -> Dict[str, str]:
     d_idx = SEAT_ORDER.index(dealer) if dealer in SEAT_ORDER else 0
     return {SEAT_ORDER[(d_idx + i) % 4]: WIND_ORDER[i] for i in range(4)}
+
+
+def parse_score_text(text: str):
+    """把单行 OCR 文本解析为百点整数；格式不符返回 None。"""
+    s = str(text or "").strip().replace(" ", "")
+    s = s.replace(",", "").replace("，", "")
+    s = s.replace("−", "-").replace("–", "-").replace("—", "-")
+    if not _SCORE_RE.fullmatch(s):
+        return None
+    value = int(s)
+    return value if value % 100 == 0 else None
+
+
+def parse_counter_text(text: str):
+    """解析「x1 / 图x0 / 围×0」式本场或立直棒计数；格式不符返回 None。"""
+    s = str(text or "").strip().replace(" ", "")
+    match = _COUNTER_RE.search(s)
+    return int(match.group(1)) if match else None
+
+
+def validate_score_fields(scores, honba, riichi_sticks) -> dict:
+    """校验四家点数、本场、供托；四人点数+供托*1000必须守恒为100000。
+
+    只做纯数据判断，不读写 HUD。供托 OCR 失败或读错时，允许由点数缺口反推；
+    任何其它字段不完整/不合法/不守恒都返回 valid=False，调用方必须 score_valid=False。
+    """
+    clean_scores = {}
+    invalid_scores = []
+    if not isinstance(scores, dict):
+        return {
+            "valid": False,
+            "reason": "scores_not_dict",
+            "scores": {},
+            "honba": honba if isinstance(honba, int) and not isinstance(honba, bool) else None,
+            "riichi_sticks": None,
+            "inferred_riichi_sticks": False,
+            "total_with_sticks": None,
+        }
+    for seat in SEAT_ORDER:
+        value = scores.get(seat)
+        if isinstance(value, bool) or not isinstance(value, int):
+            invalid_scores.append(seat)
+            continue
+        if abs(value) > 999999 or value % 100 != 0:
+            invalid_scores.append(seat)
+            continue
+        clean_scores[seat] = value
+
+    honba_ok = isinstance(honba, int) and not isinstance(honba, bool) and 0 <= honba <= 20
+    sticks_ok = (
+        isinstance(riichi_sticks, int)
+        and not isinstance(riichi_sticks, bool)
+        and 0 <= riichi_sticks <= 12
+    )
+    base = {
+        "scores": clean_scores,
+        "honba": honba if honba_ok else None,
+        "riichi_sticks": riichi_sticks if sticks_ok else None,
+        "inferred_riichi_sticks": False,
+        "total_with_sticks": None,
+    }
+    if invalid_scores or len(clean_scores) != len(SEAT_ORDER):
+        return {**base, "valid": False, "reason": "invalid_or_missing_scores"}
+    if not honba_ok:
+        return {**base, "valid": False, "reason": "invalid_or_missing_honba"}
+
+    total = sum(clean_scores.values())
+    expected_total = total + (riichi_sticks * 1000 if sticks_ok else 0)
+    if sticks_ok and expected_total == 100000:
+        return {
+            **base,
+            "valid": True,
+            "reason": "ok",
+            "total_with_sticks": expected_total,
+        }
+
+    missing = 100000 - total
+    if missing >= 0 and missing % 1000 == 0:
+        inferred = missing // 1000
+        if 0 <= inferred <= 12:
+            return {
+                **base,
+                "valid": True,
+                "reason": "riichi_sticks_inferred",
+                "riichi_sticks": inferred,
+                "inferred_riichi_sticks": True,
+                "total_with_sticks": total + inferred * 1000,
+            }
+    return {**base, "valid": False, "reason": "score_conservation_failed"}
+
+
+def apply_manual_score_edit(state: dict, field: str, value: int) -> dict:
+    """把 HUD 手改写回 state 并重跑守恒校验；返回本轮校验结果。"""
+    if field in SEAT_ORDER:
+        scores = state.get("scores")
+        if not isinstance(scores, dict):
+            scores = {}
+        scores = dict(scores)
+        scores[field] = int(value)
+        state["scores"] = scores
+    elif field == "honba":
+        state["honba"] = int(value)
+    elif field == "riichi_sticks":
+        state["riichi_sticks"] = int(value)
+    else:
+        raise ValueError(f"unknown score field: {field}")
+
+    result = validate_score_fields(
+        state.get("scores"), state.get("honba", 0), state.get("riichi_sticks", 0)
+    )
+    if result["valid"]:
+        state["scores"] = dict(result["scores"])
+        state["honba"] = result["honba"]
+        state["riichi_sticks"] = result["riichi_sticks"]
+    state["score_valid"] = bool(result["valid"])
+    meta = state.get("score_ocr")
+    if not isinstance(meta, dict):
+        meta = {}
+    meta = dict(meta)
+    meta.update(
+        {
+            "valid": bool(result["valid"]),
+            "reason": result["reason"],
+            "inferred_riichi_sticks": result["inferred_riichi_sticks"],
+            "manual_override": True,
+        }
+    )
+    state["score_ocr"] = meta
+    return result
 
 
 def _letterbox(im: np.ndarray, new_shape: int = 640) -> Tuple[np.ndarray, float, Tuple[float, float]]:
@@ -400,10 +539,116 @@ class CenterOcrReader:
         return round_str, rem_tiles, (time.perf_counter() - t0) * 1000.0
 
 
+class Stage0OcrReader:
+    """Stage 0：四家点数（中央小图检测识别）+ 左上本场/供托计数（单行直认）。"""
+
+    def __init__(self):
+        self._score_ocr = None
+        self._counter_reader = None
+        self.last_valid_status = None
+
+    def _ensure_loaded(self):
+        if self._score_ocr is None:
+            from rapidocr_onnxruntime import RapidOCR
+
+            # 中央三家侧边数字字体/旋转使 rec-only 容易漏首位；带检测的整块小图实测四家全对。
+            self._score_ocr = RapidOCR()
+            self._counter_reader = CenterOcrReader()
+            self._counter_reader._ensure_loaded()
+
+    @staticmethod
+    def _read_counter(counter_reader: CenterOcrReader, crop: np.ndarray):
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        _, mask = cv2.threshold(gray, 150, 255, cv2.THRESH_BINARY)
+        binary_bgr = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+        raw = counter_reader._ocr.text_recognizer(
+            [counter_reader._prep_line(binary_bgr)]
+        )[0]
+        if not raw:
+            return None, "", 0.0
+        text, score = str(raw[0][0]), float(raw[0][1])
+        value = parse_counter_text(text)
+        # rec-only 的原始置信度对单个数字偏低；只用严格 "x数字" 语法和白字二值化兜底。
+        if value is None or score < 0.45:
+            return None, text, score
+        return value, text, score
+
+    @staticmethod
+    def _read_scores(score_ocr, crop: np.ndarray):
+        h, w = crop.shape[:2]
+        result, _ = score_ocr(crop)
+        scores = {}
+        tokens = []
+        for item in result or []:
+            try:
+                box, text, conf = item[0], str(item[1]), float(item[2])
+                xs = [float(p[0]) for p in box]
+                ys = [float(p[1]) for p in box]
+            except Exception:
+                continue
+            cx_rel = ((min(xs) + max(xs)) / 2.0) / max(w, 1)
+            cy_rel = ((min(ys) + max(ys)) / 2.0) / max(h, 1)
+            value = parse_score_text(text)
+            seat = None
+            if value is not None:
+                if cy_rel < 0.34:
+                    seat = "top"
+                elif cy_rel > 0.68:
+                    seat = "bottom"
+                elif cx_rel < 0.50:
+                    seat = "left"
+                else:
+                    seat = "right"
+                old = scores.get(seat)
+                if old is None or conf > old[1]:
+                    scores[seat] = (value, conf)
+            tokens.append(
+                {"text": text, "conf": round(conf, 4), "seat": seat, "value": value}
+            )
+        return {seat: item[0] for seat, item in scores.items()}, tokens
+
+    def read_status(self, bgr: np.ndarray):
+        t0 = time.perf_counter()
+        self._ensure_loaded()
+        raw_scores, tokens = self._read_scores(
+            self._score_ocr, crop_norm(bgr, STAGE0_ROIS["scores_panel"])
+        )
+        riichi_raw, riichi_txt, riichi_conf = self._read_counter(
+            self._counter_reader, crop_norm(bgr, STAGE0_ROIS["riichi_sticks"])
+        )
+        honba_raw, honba_txt, honba_conf = self._read_counter(
+            self._counter_reader, crop_norm(bgr, STAGE0_ROIS["honba"])
+        )
+        validation = validate_score_fields(raw_scores, honba_raw, riichi_raw)
+        meta = {
+            "valid": bool(validation["valid"]),
+            "reason": validation["reason"],
+            "inferred_riichi_sticks": bool(validation["inferred_riichi_sticks"]),
+            "raw_scores": dict(raw_scores),
+            "raw_honba": honba_raw,
+            "raw_riichi_sticks": riichi_raw,
+            "counter_texts": {
+                "honba": {"text": honba_txt, "conf": round(honba_conf, 4)},
+                "riichi_sticks": {"text": riichi_txt, "conf": round(riichi_conf, 4)},
+            },
+            "score_tokens": tokens,
+            "manual_override": False,
+            "ocr_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+        if validation["valid"]:
+            self.last_valid_status = {
+                "scores": dict(validation["scores"]),
+                "honba": validation["honba"],
+                "riichi_sticks": validation["riichi_sticks"],
+            }
+        return validation, meta
+
+
 class VisionPipelineV3:
     def __init__(self, yolo_onnx_path: str):
         self.yolo = YoloOnnxDetector(yolo_onnx_path)
         self.ocr = CenterOcrReader()
+        self.status_ocr = Stage0OcrReader()
         self._pool = ThreadPoolExecutor(max_workers=2)
 
     @property
@@ -415,6 +660,7 @@ class VisionPipelineV3:
         bgr_img = ensure_16_9(bgr_img)
 
         ocr_fut = self._pool.submit(self.ocr.read_center, bgr_img)
+        status_fut = self._pool.submit(self.status_ocr.read_status, bgr_img)
         dealer = detect_dealer_seat(bgr_img)
         seat_winds = infer_seat_winds(dealer)
 
@@ -452,6 +698,7 @@ class VisionPipelineV3:
         mr_d, mr_v = postprocess_and_draw(c_m_rgt, batch_dets[8], mode="line")
 
         round_str, rem_tiles, ocr_ms = ocr_fut.result()
+        score_status, score_meta = status_fut.result()
 
         def fmt_river(ds):
             return [d["tile"] + ("*" if d["sideways"] else "") for d in ds]
@@ -462,6 +709,15 @@ class VisionPipelineV3:
             "dealer": dealer,
             "seat_winds": seat_winds,
             "dora_indicators": [d["tile"] for d in dora_d],
+            "scores": dict(score_status["scores"]),
+            "honba": score_status["honba"] if score_status["honba"] is not None else 0,
+            "riichi_sticks": (
+                score_status["riichi_sticks"]
+                if score_status["riichi_sticks"] is not None
+                else 0
+            ),
+            "score_valid": bool(score_status["valid"]),
+            "score_ocr": score_meta,
             "self_hand": [d["tile"] for d in hand_d],
             "rivers": {
                 "bottom": fmt_river(rb_d),
