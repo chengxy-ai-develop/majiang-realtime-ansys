@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 16:26（Asia/Shanghai）
+> 更新时间：2026-12-20 16:30（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -186,3 +186,5 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - 提取进展（16:23）：majsoul-throne-2026已处理1024场/3个train_ms分片共300k样本，速度约2.8场/s（+压缩写盘），仍未完。等提取完成后按runbook建 `/content/v3_m2_combined`，绝不能把test放进训练。
 - **新增（round4）**：`training/validate_m2_dataset.py`完成数据验收器（meta totals/source/split、所有expert_action合法、source_id、shape、game_hash跨split交集、dedup计数），多源提取测试已纳入它。顺手修复input-dir/fixture split受绝对路径影响：改为basename，后台HF tar路径原本稳定不受影响。完整复跑 **60 passed,15 warnings,43.44s,0 skipped**（日志 `_artifacts/v3_m2_probe/pytest_round4_final.log`）。截至16:25提取已到1504场/5个train_ms分片500k样本；仍继续，勿重复启动。本轮代码/报告待commit（见最新git log）。
 - **round4数据准备**：旧15k天凤zip已解到 `_artifacts/v3_m2_combined`（75个分片，旧meta另存`meta_tenhou15k.json`）；用新validator验证通过：sample_totals train5,773,560/val706,832/test712,371，全部7,192,763专家动作合法，三对split game_hash交集0，唯一game hash数12035/1472/1493。待后台雀魂分片完成后把`*_ms_*.npz`同目录汇合，再做总校验和打包上传。
+- **round5上传准备**：代码归档 `_artifacts/m2_code_427c20a.zip`（807KB，HEAD427c20a含M2代码/文档/测试）已上传，响应URL `https://temp.sh/bqiVj/m2_code_427c20a.zip`（临时）。旧15k天凤817MB zip正在重传：后台job `win-bash-a7bd665c7e464ee5`，curl -F输出到 `_artifacts/m2_upload_tenhou_response.txt`；完成前文件为空，预计数分钟；完成后记URL并用POST下载。新雀魂归档等提取完成+validator后再打包上传。
+- 提取进展16:30：已处理2016场，9个ms_分片（train_ms0..7约800k样本 + val_ms0 100k）；总耗时约16min，仍预计还需~70–80min。Chrome仍停在上次Colab notebook断连界面；未重连、未占T4。等数据齐再Reconnect并上传，避免闲置。
