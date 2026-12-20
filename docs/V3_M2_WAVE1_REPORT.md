@@ -87,5 +87,6 @@ Gemini 写 `docs/V3_M2A_RUNBOOK.md` 时发现并已在本轮修正：
 ## 4. 正在进行的下一步与边界
 
 - 已启动本地后台提取（非Colab）：`majsoul-throne` 2026→2025→2024，`--games-limit 15000 --sources majsoul --rooms throne --shard-prefix ms_ --workers6`，输出 `_artifacts/v3_m2_majsoul15k/shards`，日志 `_artifacts/v3_m2_majsoul15k/extract.log`。截至16:25已接受1504场、写出5个`train_ms`分片共500,000样本；进程仍在运行，完成前不要拿它当可训练完成数据。完成后先运行`validate_m2_dataset.py`再做合并/上传。
+- 已在本地`_artifacts/v3_m2_combined`铺好旧15k天凤75个分片（从旧归档解出，meta另存`meta_tenhou15k.json`），等待新雀魂train_ms/val_ms/test_ms完成后同目录汇合。旧天凤单独运行新validator：**valid=true**，train5,773,560 / val706,832 / test712,371，全部7,192,763条专家动作合法、bad_expert=0、三对split的game_hash交集均0，唯一game_hash 12035/1472/1493恰合计15000。结果 `_artifacts/v3_m2_combined/validation_tenhou_only.json`。此时没有combined的meta_v3.json warning属预期，待新提取完成后再做总校验。
 - 15k天凤旧分片可继续复用（缺source_id视为0）；训练目录需让旧 `train_*.npz` 与新 `train_ms_*.npz` 同目录（Colab上可用hardlink/复制）。旧test仍只评天凤；新Majsoul test独立报告；M2-A通过门槛与止损见 `V3_M1_M2_REVIEW.md`。
 - 所有新训练只在CPU fixture做过1步smoke；GPU AMP/长步数/完整30k训练尚未验证，下一步须在T4先做短GPU smoke、观察显存与lr，再启动正式M2-A。没有更改15k发布版权重或ONNX；HUD仍用旧条件发布，直到新候选全量验收通过。
