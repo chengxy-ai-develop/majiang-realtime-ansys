@@ -44,6 +44,16 @@ from obs_spec_v3 import (  # noqa: E402
     token_to_action_id,
 )
 from tile_utils import TERMINALS, TILE_ID_TO_STR, parse_tile_token  # noqa: E402
+from dedup_index import (  # noqa: E402
+    DedupIndex,
+    ID_TO_SOURCE,
+    SOURCE_IDS,
+    canonical_game_id,
+    inspect_mjai_game,
+    select_hf_target_tars,
+    source_from_name,
+    tar_year,
+)
 
 
 # ================= 1. 27-bit 极速听牌/待牌引擎（对齐 V2 nb_cell_0.py） =================
@@ -369,11 +379,15 @@ def build_hud_state_from_mjai_snapshot(
 
 
 # ================= 3. 单场半庄 MJAI 解析器 =================
-def parse_single_game_v3(game_name: str, raw_bytes: bytes) -> Tuple[str, List[dict]]:
+def parse_single_game_v3(
+    game_name: str, raw_bytes: bytes, source_id: Optional[int] = None
+) -> Tuple[str, List[dict]]:
     """
     解析单场半庄 MJAI JSONL，返回 (split_name, samples_list)。
     每条样本包含全部 V3 观测张量、37 维专家动作、Oracle、读河标签、轨迹字段与局/半庄结果。
     """
+    if source_id is None:
+        source_id = SOURCE_IDS[source_from_name(game_name)]
     split_name = split_for_game(game_name)
     game_hash = zlib.crc32(game_name.encode("utf-8")) & 0xFFFFFFFF
 
@@ -616,6 +630,7 @@ def parse_single_game_v3(game_name: str, raw_bytes: bytes) -> Tuple[str, List[di
                         "kyoku_idx": np.uint8(min(255, max(0, kyoku_idx))),
                         "step_idx": np.uint16(min(65535, actor_step_counter[actor])),
                         "game_hash": np.uint32(game_hash),
+                        "source_id": np.uint8(int(source_id)),
                     })
                     actor_step_counter[actor] += 1
 
@@ -676,9 +691,21 @@ def parse_single_game_v3(game_name: str, raw_bytes: bytes) -> Tuple[str, List[di
 
 
 def _worker_process_chunk(chunk_items: List[Tuple[str, bytes]]) -> Dict[str, List[dict]]:
-    out: Dict[str, List[dict]] = {"train": [], "val": [], "test": []}
-    for gname, raw in chunk_items:
-        sp, samples = parse_single_game_v3(gname, raw)
+    out: Dict[str, object] = {"train": [], "val": [], "test": [], "games": []}
+    for item in chunk_items:
+        if len(item) >= 3:
+            gname, raw, sid = item[0], item[1], int(item[2])
+        else:
+            gname, raw = item
+            sid = SOURCE_IDS[source_from_name(gname)]
+        sp, samples = parse_single_game_v3(gname, raw, source_id=sid)
+        out["games"].append(
+            {
+                "game_name": gname,
+                "source_id": sid,
+                "num_samples": len(samples),
+            }
+        )
         if samples:
             out[sp].extend(samples)
     return out
@@ -703,6 +730,7 @@ SHARD_FIELDS = (
     "kyoku_idx",
     "step_idx",
     "game_hash",
+    "source_id",
     "is_kyoku_last",
     "kyoku_delta",
     "kyoku_delta_self",
@@ -712,12 +740,21 @@ SHARD_FIELDS = (
 
 
 class ShardWriterV3:
-    def __init__(self, split: str, out_dir: Path, shard_size: int, start_idx: int = 0, total_saved: int = 0):
+    def __init__(
+        self,
+        split: str,
+        out_dir: Path,
+        shard_size: int,
+        start_idx: int = 0,
+        total_saved: int = 0,
+        name_prefix: str = "",
+    ):
         self.split = split
         self.out_dir = out_dir
         self.shard_size = shard_size
         self.shard_idx = start_idx
         self.total_saved = total_saved
+        self.name_prefix = name_prefix
         self.buf: List[dict] = []
 
     def add_many(self, items: List[dict]) -> int:
@@ -746,7 +783,7 @@ class ShardWriterV3:
             else:
                 arrays[k] = np.array([x[k] for x in chunk], dtype=type(first))
 
-        save_path = self.out_dir / f"{self.split}_{self.shard_idx:04d}.npz"
+        save_path = self.out_dir / f"{self.split}_{self.name_prefix}{self.shard_idx:04d}.npz"
         np.savez_compressed(save_path, **arrays)
         size_mb = save_path.stat().st_size / (1024 * 1024)
         self.shard_idx += 1
@@ -757,7 +794,15 @@ class ShardWriterV3:
         )
 
 
-def write_meta_v3(out_dir: Path, progress: dict, shard_size: int, sample_percent: int, games_processed: int):
+def write_meta_v3(
+    out_dir: Path,
+    progress: dict,
+    shard_size: int,
+    sample_percent: int,
+    games_processed: int,
+    shard_prefix: str = "",
+    dedup_counts: Optional[dict] = None,
+):
     meta = {
         "version": "static_v3",
         "action_dim": ACTION_DIM,
@@ -776,6 +821,11 @@ def write_meta_v3(out_dir: Path, progress: dict, shard_size: int, sample_percent
         "sample_totals": progress["totals"],
         "total_samples": sum(progress["totals"].values()),
         "fields": list(SHARD_FIELDS),
+        "source_ids": dict(SOURCE_IDS),
+        "sources": sorted(progress.get("sources", [])),
+        "shard_prefix": shard_prefix,
+        "dedup_index": "dedup_index.sqlite",
+        "dedup_counts": dedup_counts or {},
     }
     (out_dir / "meta_v3.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return meta
@@ -794,6 +844,7 @@ def run_extraction(args: argparse.Namespace) -> dict:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     progress_file = out_dir / "progress.json"
+    shard_prefix = str(getattr(args, "shard_prefix", "") or "")
 
     if progress_file.exists() and not args.reset:
         progress = json.loads(progress_file.read_text(encoding="utf-8"))
@@ -804,6 +855,23 @@ def run_extraction(args: argparse.Namespace) -> dict:
             "totals": {"train": 0, "val": 0, "test": 0},
             "games_processed": 0,
         }
+    for k, v in {
+        "done_files": [],
+        "sources": [],
+        "rejected_counts": {},
+        "duplicate_ids": 0,
+        "duplicate_content": 0,
+    }.items():
+        progress.setdefault(k, v)
+
+    # 明文 SQLite 索引：重置输出目录时一并从头建库。
+    if args.reset:
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                (out_dir / f"dedup_index.sqlite{suffix}").unlink()
+            except FileNotFoundError:
+                pass
+    dedup = DedupIndex(out_dir / "dedup_index.sqlite")
 
     writers = {
         sp: ShardWriterV3(
@@ -812,6 +880,7 @@ def run_extraction(args: argparse.Namespace) -> dict:
             shard_size=args.shard_size,
             start_idx=progress["shard_idx"][sp],
             total_saved=progress["totals"][sp],
+            name_prefix=shard_prefix,
         )
         for sp in ("train", "val", "test")
     }
@@ -819,14 +888,43 @@ def run_extraction(args: argparse.Namespace) -> dict:
     games_processed = int(progress.get("games_processed", 0))
     t0 = time.time()
 
+    def _accept_candidate(game_name: str, raw: bytes, source: str, year: str):
+        """返回 (split, source_id)；非法/重复返回 None。仅主进程调用。"""
+        nonlocal games_processed
+        info = inspect_mjai_game(game_name, raw)
+        if not info["valid"]:
+            reason = info["reason"]
+            progress["rejected_counts"][reason] = progress["rejected_counts"].get(reason, 0) + 1
+            return None
+        cid = canonical_game_id(source, game_name)
+        if dedup.canonical_seen(cid):
+            progress["duplicate_ids"] += 1
+            return None
+        if dedup.content_seen(info["content_sha256"]):
+            progress["duplicate_content"] += 1
+            return None
+        sp = split_for_game(game_name)
+        if not dedup.add_pending(
+            cid, info["content_sha256"], source, year, sp, shard_prefix
+        ):
+            return None
+        games_processed += 1
+        progress["sources"] = sorted(set(progress["sources"]) | {source})
+        return sp, SOURCE_IDS[source]
+
     # 模式 A：单文件 fixture / 本地调试
     if args.fixture:
         fpath = Path(args.fixture)
         raw = fpath.read_bytes()
-        sp, samples = parse_single_game_v3(fpath.name, raw)
-        if samples:
-            writers[sp].add_many(samples)
-        games_processed += 1
+        source = source_from_name(str(fpath), args.default_source)
+        accepted = _accept_candidate(str(fpath), raw, source, tar_year(str(fpath)))
+        if accepted:
+            sp, sid = accepted
+            _, samples = parse_single_game_v3(str(fpath), raw, source_id=sid)
+            if samples:
+                writers[sp].add_many(samples)
+            dedup.set_num_samples(canonical_game_id(source, str(fpath)), len(samples))
+        dedup.commit()
 
     # 模式 B：本地文件夹批量扫描
     elif args.input_dir:
@@ -841,10 +939,16 @@ def run_extraction(args: argparse.Namespace) -> dict:
                 break
             if not should_keep_game(p.name, args.sample_percent):
                 continue
-            sp, samples = parse_single_game_v3(p.name, p.read_bytes())
-            if samples:
-                writers[sp].add_many(samples)
-            games_processed += 1
+            raw = p.read_bytes()
+            source = source_from_name(str(p), args.default_source)
+            accepted = _accept_candidate(str(p), raw, source, tar_year(str(p)))
+            if accepted:
+                sp, sid = accepted
+                _, samples = parse_single_game_v3(str(p), raw, source_id=sid)
+                if samples:
+                    writers[sp].add_many(samples)
+                dedup.set_num_samples(canonical_game_id(source, str(p)), len(samples))
+        dedup.commit()
 
     # 模式 C：Hugging Face tar 流式下载与多进程解压
     else:
@@ -854,22 +958,28 @@ def run_extraction(args: argparse.Namespace) -> dict:
         local_tmp.mkdir(parents=True, exist_ok=True)
         api = HfApi()
         all_repo_files = api.list_repo_files(repo_id=args.hf_repo, repo_type="dataset")
+        sources = [s.strip().lower() for s in args.sources.split(",") if s.strip()]
+        rooms = [r.strip().lower() for r in args.rooms.split(",") if r.strip()]
         years = [y.strip() for y in args.years.split(",") if y.strip()]
-        target_tars = sorted(
-            [
-                f
-                for f in all_repo_files
-                if any(yr in f for yr in years)
-                and "tenhou" in f.lower()
-                and (f.endswith(".tar") or f.endswith(".tar.gz") or f.endswith(".tgz"))
-            ],
-            reverse=args.newest_first,
+        target_tars = select_hf_target_tars(
+            all_repo_files, sources, rooms, years, newest_first=args.newest_first
         )
         if not target_tars:
-            raise RuntimeError(f"未在 {args.hf_repo} 匹配到年份 {years} 的 tar 包")
+            raise RuntimeError(
+                f"未在 {args.hf_repo} 匹配到 sources={sources} rooms={rooms} years={years} 的 tar 包"
+            )
 
         num_workers = args.workers if args.workers > 0 else max(2, (os.cpu_count() or 4) - 1)
         print(f"待处理 tar 包 ({len(target_tars)} 个): {target_tars} | workers={num_workers}", flush=True)
+
+        def _consume_result(res):
+            for sp in ("train", "val", "test"):
+                if res[sp]:
+                    writers[sp].add_many(res[sp])
+            for gm in res.get("games", []):
+                src = ID_TO_SOURCE[int(gm["source_id"])]
+                cid = canonical_game_id(src, gm["game_name"])
+                dedup.set_num_samples(cid, int(gm["num_samples"]))
 
         with ProcessPoolExecutor(max_workers=num_workers) as pool:
             for tar_rel in target_tars:
@@ -889,8 +999,17 @@ def run_extraction(args: argparse.Namespace) -> dict:
                         local_dir=str(local_tmp),
                     )
                 )
+                base_tar = Path(tar_rel).name.lower()
+                if base_tar.startswith("majsoul-"):
+                    source = "majsoul"
+                elif base_tar.startswith("tenhou-"):
+                    source = "tenhou"
+                else:
+                    raise RuntimeError(f"无法识别 tar 来源: {tar_rel}")
+                sid = SOURCE_IDS[source]
+                year = tar_year(tar_rel)
                 mode = "r:gz" if (tar_rel.endswith(".gz") or tar_rel.endswith(".tgz")) else "r:"
-                chunk: List[Tuple[str, bytes]] = []
+                chunk: List[Tuple[str, bytes, int]] = []
                 pending_futs = []
                 tar_games = 0
                 reached_limit = False
@@ -909,9 +1028,12 @@ def run_extraction(args: argparse.Namespace) -> dict:
                         fobj = tf.extractfile(member)
                         if fobj is None:
                             continue
-                        chunk.append((mname, fobj.read()))
+                        raw = fobj.read()
+                        accepted = _accept_candidate(mname, raw, source, year)
+                        if accepted is None:
+                            continue
+                        chunk.append((mname, raw, sid))
                         tar_games += 1
-                        games_processed += 1
 
                         if len(chunk) >= args.chunk_games:
                             pending_futs.append(pool.submit(_worker_process_chunk, chunk))
@@ -919,9 +1041,7 @@ def run_extraction(args: argparse.Namespace) -> dict:
 
                         if len(pending_futs) >= num_workers * 2:
                             res = pending_futs.pop(0).result()
-                            for sp in ("train", "val", "test"):
-                                if res[sp]:
-                                    writers[sp].add_many(res[sp])
+                            _consume_result(res)
                             if tar_games % 500 < args.chunk_games:
                                 el = time.time() - t_tar
                                 print(
@@ -936,10 +1056,7 @@ def run_extraction(args: argparse.Namespace) -> dict:
                 if chunk:
                     pending_futs.append(pool.submit(_worker_process_chunk, chunk))
                 for fut in pending_futs:
-                    res = fut.result()
-                    for sp in ("train", "val", "test"):
-                        if res[sp]:
-                            writers[sp].add_many(res[sp])
+                    _consume_result(fut.result())
 
                 if local_tar.exists() and not args.keep_tar:
                     local_tar.unlink()
@@ -948,21 +1065,36 @@ def run_extraction(args: argparse.Namespace) -> dict:
                 # 仅在单个 tar 完整处理并 flush 全部缓冲后才写入 progress.json，避免 tar 间缓冲丢失或重复
                 for sp in ("train", "val", "test"):
                     writers[sp].flush_all()
+                dedup.commit()
                 if not reached_limit:
                     progress["done_files"].append(tar_rel)
                 _save_progress(progress_file, progress, writers, games_processed)
                 print(
-                    f"<<< {tar_rel} 处理完成 | 本包 {tar_games:,} 场 | 耗时 {(time.time() - t_tar) / 60:.1f} min",
+                    f"<<< {tar_rel} 处理完成 | 本包接受 {tar_games:,} 场 | 耗时 {(time.time() - t_tar) / 60:.1f} min | "
+                    f"rejected={progress['rejected_counts']} dup_id={progress['duplicate_ids']} dup_content={progress['duplicate_content']}",
                     flush=True,
                 )
 
     for sp in ("train", "val", "test"):
         writers[sp].flush_all()
+    dedup.commit()
+    dedup_counts = dedup.counts()
+    progress["dedup_counts"] = dedup_counts
     _save_progress(progress_file, progress, writers, games_processed)
-    meta = write_meta_v3(out_dir, progress, args.shard_size, args.sample_percent, games_processed)
+    meta = write_meta_v3(
+        out_dir,
+        progress,
+        args.shard_size,
+        args.sample_percent,
+        games_processed,
+        shard_prefix=shard_prefix,
+        dedup_counts=dedup_counts,
+    )
+    dedup.close()
     elapsed = time.time() - t0
     print(
-        f"\n提取完成 | 场数={games_processed:,} | 总样本={meta['total_samples']:,} | 耗时={elapsed:.1f}s",
+        f"\n提取完成 | 接受场数={games_processed:,} | 总样本={meta['total_samples']:,} | "
+        f"耗时={elapsed:.1f}s | dedup={dedup_counts} | rejected={progress['rejected_counts']}",
         flush=True,
     )
     return meta
@@ -975,6 +1107,10 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--input-dir", type=str, default="", help="本地 MJAI 文件夹路径")
     p.add_argument("--hf-repo", type=str, default="nikketryhard/tenhou-houou-mjai", help="Hugging Face 数据集仓库")
     p.add_argument("--years", type=str, default="2026,2025,2024", help="目标年份列表，逗号分隔")
+    p.add_argument("--sources", type=str, default="tenhou", help="HF来源: tenhou,majsoul（逗号分隔）")
+    p.add_argument("--rooms", type=str, default="houou,throne", help="房型: houou,throne（忽略其它房型）")
+    p.add_argument("--default-source", choices=sorted(SOURCE_IDS), default="tenhou", help="fixture/input-dir文件名未含来源时默认")
+    p.add_argument("--shard-prefix", type=str, default="", help="分片文件名前缀，例如ms_ → train_ms_0000.npz，用于与旧天凤分片共存")
     p.add_argument("--newest-first", action="store_true", default=True, help="优先从最新年份 tar 包开始抽取")
     p.add_argument("--sample-percent", type=int, default=100, help="按半庄确定性抽样百分比 (1..100)")
     p.add_argument("--games-limit", type=int, default=0, help="最多处理的半庄数（0 表示不限制，smoke 设为 1000）")

@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 16:10（Asia/Shanghai）
+> 更新时间：2026-12-20 16:15（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -167,3 +167,11 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - **DoD缺口**：Gemini要求≥30张真实多样截图以算精度；本机只有这两张含完整点数+计数器原图（均本场0、供托1），其它旧图是回放/局部无完整盘面。未观测真实本场>0、供托>1、负分/大分差等；不得宣称98%/95%统计验收，M1未正式关闭但严格回退默认安全。需要补真实截图，或技术决定先推进M2并保留该缺口。
 - 本轮未开始M2训练，未重开Colab。Chrome/T4情况未变（已释放）；本轮仅本地CPU/HUD实机，测试进程和KeepAwakeS0后台已停止。
 - **复核后续（16:08）**：Gemini写 `docs/V3_M1_M2_REVIEW.md`，正式允许M1“工程实现完成、统计验收暂缓”并立即转M2，当前HUD保持Stage0默认启用安全；30+多样截图作为并行保留项。M2先做本地CPU代码Wave1，再按M2-A：30k=15k旧天凤（复用分片，补source_id/索引）+15k雀魂王座2024–2026，~14.4M样本，T4预计1A4.2h+1B4.8h两会话；成功门槛固定15k test Top1≥72.5、opp≥69.0、AUC≥V2、wait≥V2−0.10pp、雀魂独立testTop1≥70。通过再M2-B 60k（A100/L4约5–6h或T4多轮）。只取tenhou-houou+majsoul-throne最新三年，不混Jade。
+
+### 7.3 M2-Wave1 代码（待本轮提交）+ 后台提取
+
+- 已实现并测试 `training/dedup_index.py`、扩展 `extract_v3_shards.py`（`--sources/--rooms/--years`、`--shard-prefix`、`source_id`、`sqlite`去重、合法4人半庄过滤、语义内容指纹）；`eval_v3.py`（Teacher/oracle自动、按源过滤/分组）；`train_v3_stage1.py`（`--init-from`重置、cosine+warmup、`--mode teacher|distill`、合法动作T²KL蒸馏、teacher checkpoint）。
+- 真实Majsoul样本：从HF `majsoul-throne-2026.tar` 头8MB解出2局完整真实平台牌谱，旧解析器直接正确解析537/472样本、全部动作合法、终局分100000、source_id=1。真实HF smoke 3场1480样本成功。记录 `_artifacts/v3_m2_probe/`。
+- 新增 `tests/test_m2_oracle_pipeline.py` 9项，全套 **60 passed,15 warnings,32.83s,0 skipped**。证据 `_artifacts/v3_m2_probe/pytest_wave1_full.log`；报告 `docs/V3_M2_WAVE1_REPORT.md`。
+- **正在跑**：本地后台 `win-bash-52ad3e06e3f94bd5` 执行新脚本提取 `majsoul-throne` 2026→2025→2024，`--games-limit15000 --workers6 --chunk32 --shard-prefix ms_ --reset`，输出 `_artifacts/v3_m2_majsoul15k/shards`，日志 `_artifacts/v3_m2_majsoul15k/extract.log`；配套保活 job `win-bash-7a350f5c57234c6d`。**下一轮先查日志/tail、progress.json、shard数量、dedup.sqlite计数；完成前勿当数据就绪。** 提取完成后还有合并旧15k train/val或双目录、上传/重开Colab T4 GPU smoke→正式M2-A。
+- 注意：后台任务仍在当前会话；不要重复启动同一输出目录，不要删 `_artifacts/v3_m2_majsoul15k`。新训练代码有CPU smoke但GPU AMP长程尚未验证；正式训练前先短GPU smoke。

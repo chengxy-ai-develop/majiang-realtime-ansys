@@ -26,7 +26,7 @@ for _p in (HUD_DIR, TRAIN_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from model_v3 import RiichiDecisionNetV3  # noqa: E402
+from model_v3 import RiichiDecisionNetV3, RiichiDecisionTeacherV3  # noqa: E402
 from obs_spec_v3 import ACTION_IS_AKA  # noqa: E402
 
 AKA_ACTION_IDS = tuple(i for i, flag in enumerate(ACTION_IS_AKA) if flag)  # (9, 19, 29)
@@ -126,8 +126,10 @@ def evaluate_v3_shards(
     w_tenpai: float = 0.5,
     w_wait: float = 1.0,
     w_score: float = 0.3,
+    source_filter: Optional[int] = None,
 ) -> Dict[str, Optional[float]]:
     model.eval()
+    is_teacher = isinstance(model, RiichiDecisionTeacherV3)
     tot_n = 0
     sum_loss = sum_lp = sum_lt = sum_lw = sum_ls = 0.0
 
@@ -150,6 +152,17 @@ def evaluate_v3_shards(
 
     for sp in shard_paths:
         arr = load_v3_shard(Path(sp))
+        if source_filter is not None:
+            sids = arr.get("source_id")
+            if sids is None:
+                if source_filter != 0:
+                    continue
+            else:
+                keep = np.flatnonzero(sids == source_filter)
+                if len(keep) == 0:
+                    continue
+                if len(keep) != len(arr["expert_action"]):
+                    arr = {k: v[keep] for k, v in arr.items()}
         n = len(arr["expert_action"])
         if max_samples > 0 and tot_n >= max_samples:
             break
@@ -174,16 +187,29 @@ def evaluate_v3_shards(
             b_yt = torch.from_numpy(arr["y_opp_tenpai"][s:e]).float().to(device, non_blocking=True)
             b_yw = torch.from_numpy(arr["y_opp_waits"][s:e]).float().to(device, non_blocking=True)
             b_kd = torch.from_numpy(arr["kyoku_delta_self"][s:e]).float().to(device, non_blocking=True)
+            b_or = (
+                torch.from_numpy(arr["oracle_feats"][s:e]).float().to(device, non_blocking=True)
+                if is_teacher
+                else None
+            )
 
             if use_amp and device.type == "cuda":
                 with torch.amp.autocast("cuda", dtype=torch.float16):
-                    outs = model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg)
+                    outs = (
+                        model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg, oracle_feats=b_or)
+                        if is_teacher
+                        else model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg)
+                    )
                     _, parts = compute_stage1_loss(
                         outs, b_act, b_yt, b_yw, b_tp, b_kd,
                         w_policy=w_policy, w_tenpai=w_tenpai, w_wait=w_wait, w_score=w_score,
                     )
             else:
-                outs = model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg)
+                outs = (
+                    model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg, oracle_feats=b_or)
+                    if is_teacher
+                    else model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg)
+                )
                 _, parts = compute_stage1_loss(
                     outs, b_act, b_yt, b_yw, b_tp, b_kd,
                     w_policy=w_policy, w_tenpai=w_tenpai, w_wait=w_wait, w_score=w_score,
@@ -274,6 +300,7 @@ def evaluate_v3_shards(
         "wait_non_furiten_samples": int(wait_sample_cnt),
         "wait_top3_hit_rate": (wait_top3_hits / wait_sample_cnt) if wait_sample_cnt > 0 else None,
         "wait_top5_hit_rate": (wait_top5_hits / wait_sample_cnt) if wait_sample_cnt > 0 else None,
+        "source_filter": source_filter,
     }
 
 
@@ -285,6 +312,8 @@ def main():
     p.add_argument("--batch-size", type=int, default=512)
     p.add_argument("--max-samples", type=int, default=0)
     p.add_argument("--out-json", type=str, default="")
+    p.add_argument("--source", type=str, default="all", choices=["all", "tenhou", "majsoul"])
+    p.add_argument("--report-by-source", action="store_true", help="同时输出天凤(0)/雀魂(1)分组指标")
     args = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -297,14 +326,20 @@ def main():
     if not shards:
         raise FileNotFoundError(f"在 {args.data_dir} 中未找到 {args.split}_*.npz")
 
-    report = evaluate_v3_shards(
-        model,
-        shards,
+    source_ids = {"tenhou": 0, "majsoul": 1}
+    source_filter = None if args.source == "all" else source_ids[args.source]
+    eval_kwargs = dict(
         device=device,
         batch_size=args.batch_size,
         use_amp=(device.type == "cuda"),
         max_samples=args.max_samples,
     )
+    report = evaluate_v3_shards(model, shards, source_filter=source_filter, **eval_kwargs)
+    if args.report_by_source:
+        report["by_source"] = {
+            name: evaluate_v3_shards(model, shards, source_filter=sid, **eval_kwargs)
+            for name, sid in source_ids.items()
+        }
     report["split"] = args.split
     report["device"] = str(device)
     txt = json.dumps(report, indent=2, ensure_ascii=False)

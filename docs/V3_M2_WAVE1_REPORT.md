@@ -1,0 +1,81 @@
+# V3 M2-Wave1 工程报告：多源去重、init-from/Cosine 与 Oracle Guiding 管线
+
+- 日期：2026-12-20（Asia/Shanghai）
+- 依据：`docs/V3_NEXT_STAGE_PLAN.md`、`docs/V3_M1_M2_REVIEW.md`（Gemini 直接评审）
+- 范围：纯本地 CPU 代码与 smoke；不开新的 Colab runtime、不改已发布 ONNX
+- 当前结果：**代码管线与本地 smoke 已跑通；全量测试 60 passed / 0 skipped；正在本地后台提取 M2-A 的15k雀魂王座分片（未完成，不能当训练数据已就绪）。**
+
+## 1. 多源提取与去重（`training/dedup_index.py` + `extract_v3_shards.py`）
+
+### 1.1 数据来源与 CLI
+
+- `--sources tenhou,majsoul --rooms houou,throne --years 2026,2025,2024`：仅匹配 HF 仓库中 `tenhou-houou-YYYY.tar` 与 `majsoul-throne-YYYY.tar`；明确排除 Jade 玉之间、原始 SQLite 与 Tonpuu/Tenhou 东风。
+- 仍保留旧 fixture/input-dir 模式兼容；默认 `--sources tenhou`，旧命令和测试不受影响。
+- `--shard-prefix ms_` 输出 `train_ms_0000.npz` 等，可与旧15k天凤 `train_0000.npz` 共存同一目录，无需覆盖旧数据。
+- 新增 `--default-source` 仅用于无来源标识的本地 fixture/input-dir。
+
+### 1.2 合法性与来源元数据
+
+- `inspect_mjai_game` 只接受：首事件 `start_game`、末事件 `end_game`、`len(names)==4`、`kyoku_first==0`、首局 `tehais` 四家齐全、至少5次 `dahai`。三麻、东风、缺尾事件、坏JSON全部计数拒绝，不进入分片。
+- `parse_single_game_v3(..., source_id=...)` 每条样本写入 `source_id: uint8`（`0=tenhou, 1=majsoul`）；`SHARD_FIELDS`、writer/meta 已含该字段。旧15k分片没有该字段时，eval 按天凤0处理，旧数据不重写、不破坏。
+- `--input-dir` 的 `.json/.zst/.gz` 等沿用旧压缩格式；`.part` 不会被扫入。
+
+### 1.3 去重与防泄漏
+
+- `canonical_id = tenhou:<log-id> | majsoul:<uuid>`（去掉归档路径与压缩后缀）。
+- `content_sha256` 是语义内容指纹：首局 `start_kyoku` 关键字段（场风/局数/本场/庄家/四家配牌/宝牌指示）+ 首局前5次 `dahai` 的 `(actor,pai,tsumogiri)`；不含玩家名/文件名，可识别改名重打包的重复牌谱。
+- SQLite `dedup_index.sqlite` 主键 `canonical_id`、唯一 `content_sha256`，并记 `source/year/split/num_samples/shard_prefix`。同ID或同指纹均跳过并计数；每 tar 完成且分片 flush 后提交。
+- 切分沿用 `crc32(game_name)%10` 8:1:1；新 Majsoul 的 split 只看其源内路径/文件名，避免跨源互相污染。旧15k天凤 test 保持不动，作为固定纵向基准。
+
+### 1.4 真实格式核验与提取 smoke
+
+- 用 HTTP Range 取到公开 HF `majsoul-throne-2026.tar` 头8MB，解出两局真实四麻半庄做本地核验（未把牌谱提交到git）：
+
+| 样本 | 事件/局数 | inspect合法 | 解析样本数 | source_id | illegal动作 | final_scores和 |
+|---|---:|---|---:|---:|---:|---:|
+| 260101_009f… | 1255 / 11局 | yes | 537 | 全1 | 0 | 100000.0 |
+| 260101_0170… | 1069 / 10局 | yes | 472 | 全1 | 0 | 100000.0 |
+
+- 两局实测 `start_game/kyoku_first=0/names4`、`5mr` 等赤牌写法、`hora.deltas`、暗杠 `consumed`、结束 `end_game` 均被现有解析器正确处理；记录 `_artifacts/v3_m2_probe/majsoul_compat_check.json`（本地证据）。
+- 真实 HF `--games-limit 3 --sources majsoul --rooms throne --years2026 --workers2 --shard-prefix ms_` smoke：3场/1,480样本，train/test分片、SQLite索引、source_id与meta均正确；日志 `_artifacts/v3_m2_probe/hf_smoke.log`。
+- **仅抽查2局真实格式，不代表整个tar/全部年份转换无坏例；运行期仍有 fail-closed 校验与拒绝统计。**
+
+## 2. 训练管线升级（`training/train_v3_stage1.py` / `eval_v3.py`）
+
+### 2.1 新参数与行为
+
+| 参数 | 行为 |
+|---|---|
+| `--init-from <ckpt>` | 只加载匹配模型权重，新建优化器；`epoch=0, global_step=0, best_val_loss=inf`；与 `--resume` 互斥。支持 Teacher ckpt→Student 时忽略 `oracle_encoder.*`，缺任何学生键即报错。 |
+| `--scheduler cosine --warmup-ratio 0.05 --min-lr-ratio 0.05 [--total-train-steps N]` | 线性warmup + cosine退火；两组lr（主/opp）按原始比例缩放；默认按epochs×估算优化步自动定总步数。`constant`默认保持旧行为。 |
+| `--mode student` | 旧纯静态训练，默认不变。 |
+| `--mode teacher` | `RiichiDecisionTeacherV3`，每批输入 `oracle_feats (B,3,37)`；1A全信息教师，结束另存 `teacher_v3_stage1.pt`。 |
+| `--mode distill --teacher-ckpt ... --kl-temp2.0 --w-kl0.4 [--init-from teacher]` | 纯静态 Student + 冻结 Teacher；在每个样本合法动作掩码内对 Teacher 温度软目标做交叉熵蒸馏，并保留Stage1策略/听牌/待牌/分差损失；导出仍是8输入纯Student。 |
+
+### 2.2 损失实现细节
+
+- `masked_policy_kl` 对 `student_logits/T` 与 `teacher_logits/T` 分别 log-softmax，只在 `legal_mask>0.5` 上平均，乘 `T^2`。非法位的 logits 改动不影响损失；测试覆盖 same-logits→0、非法位大干扰仍无关、梯度有限。
+- distill 总损失：Stage1 监督项（配置权重）`+ w_kl * masked_policy_kl`。教师 `eval()+requires_grad=False+no_grad`，Student 仍受原Stage1损失与蒸馏联合更新。
+- `eval_v3.py` 自动识别 Teacher 并加载 `oracle_feats`；Student/旧模型调用签名不变。新增 `--source tenhou|majsoul|all` 与 `--report-by-source`，旧分片缺 `source_id` 视为天凤0。
+- 所有 checkpoint 附 `mode`；resume要求mode一致，避免把Student误恢复到Teacher。
+
+## 3. 本地测试证据
+
+- 新增 `tests/test_m2_oracle_pipeline.py` 9项：
+  1. 三麻/东风/缺尾/坏JSON fail-closed；语义指纹与玩家名无关、随切牌变化。
+  2. 真实天凤fixture `inspect`通过、695样本、source_id0；Majsoul来源标记source_id1。
+  3. HF文件过滤仅保留最新3年tenhou-houou+majsoul-throne，排除Jade和SQLite归档。
+  4. SQLite同ID/同内容去重与计数。
+  5. `run_extraction`多源标记/前缀/去重：两个不同UUID同内容只收1场695样本，输出 `train_ms_*.npz`、source_id全1、DB记录正确。
+  6. masked KL数值/梯度/非法位。
+  7. warmup→cosine→min-lr比率的调度。
+  8. `--init-from`重置global_step/best_val_loss并应用cosine。
+  9. 真实fixture上Teacher 1步→冻结→Student蒸馏1步；best ckpt无 `oracle_encoder.*`；ONNX导出成功且仅8输入/7输出、无 `oracle_feats`。
+- 全量（含旧51）：**60 passed, 15 warnings in 32.83s，0 skipped**；日志 `_artifacts/v3_m2_probe/pytest_wave1_full.log`。
+- 运行依赖：本地`.venv`没有`huggingface_hub`，已安装2.8.0；它只用于Colab/本地HF路径，不改变训练测试依赖。
+
+## 4. 正在进行的下一步与边界
+
+- 已启动本地后台提取（非Colab）：`majsoul-throne` 2026→2025→2024，`--games-limit 15000 --sources majsoul --rooms throne --shard-prefix ms_ --workers6`，输出 `_artifacts/v3_m2_majsoul15k/shards`，日志 `_artifacts/v3_m2_majsoul15k/extract.log`。启动时进度见该日志；完成前不要拿它当可训练完成数据。
+- 15k天凤旧分片可继续复用（缺source_id视为0）；训练目录需让旧 `train_*.npz` 与新 `train_ms_*.npz` 同目录（Colab上可用hardlink/复制）。旧test仍只评天凤；新Majsoul test独立报告；M2-A通过门槛与止损见 `V3_M1_M2_REVIEW.md`。
+- 所有新训练只在CPU fixture做过1步smoke；GPU AMP/长步数/完整30k训练尚未验证，下一步须在T4先做短GPU smoke、观察显存与lr，再启动正式M2-A。没有更改15k发布版权重或ONNX；HUD仍用旧条件发布，直到新候选全量验收通过。

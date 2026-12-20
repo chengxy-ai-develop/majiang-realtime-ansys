@@ -19,6 +19,7 @@ from typing import List, Optional
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HUD_DIR = REPO_ROOT / "riichi_tactical_hud"
@@ -30,6 +31,7 @@ for _p in (HUD_DIR, TRAIN_DIR):
 from eval_v3 import compute_stage1_loss, evaluate_v3_shards, load_v3_shard  # noqa: E402
 from model_v3 import (  # noqa: E402
     RiichiDecisionNetV3,
+    RiichiDecisionTeacherV3,
     count_parameters,
     freeze_opp_encoder,
     load_v2_encoder_weights,
@@ -82,9 +84,48 @@ def _build_optimizer(model: RiichiDecisionNetV3, lr: float, opp_lr_scale: float,
     )
 
 
+def masked_policy_kl(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    legal_mask: torch.Tensor,
+    temperature: float = 2.0,
+) -> torch.Tensor:
+    """仅对合法动作的 teacher→student 软目标交叉熵；返回乘以 T^2 的蒸馏项。"""
+    mask = legal_mask > 0.5
+    log_ps = F.log_softmax(student_logits.float() / temperature, dim=-1)
+    log_pt = F.log_softmax(teacher_logits.float() / temperature, dim=-1)
+    per_action = (log_pt.exp() * (log_pt - log_ps)) * mask.float()
+    return per_action.sum() / mask.float().sum().clamp_min(1.0) * (temperature ** 2)
+
+
+def _estimate_epoch_optimizer_steps(shard_paths: List[Path], batch_size: int, grad_accum: int) -> int:
+    steps = 0
+    for sp in shard_paths:
+        with np.load(sp) as d:
+            n = int(d["expert_action"].shape[0])
+        batches = int(math.ceil(n / float(batch_size)))
+        steps += int(math.ceil(batches / float(grad_accum)))
+    return steps
+
+
+def _scheduled_lrs(base_lrs: List[float], next_step: int, total_steps: int, warmup_steps: int, min_lr_ratio: float) -> List[float]:
+    step = max(1, int(next_step))
+    if warmup_steps > 0 and step <= warmup_steps:
+        mult = step / float(warmup_steps)
+    else:
+        denom = max(1, total_steps - warmup_steps)
+        progress = min(1.0, max(0.0, (step - warmup_steps) / float(denom)))
+        mult = min_lr_ratio + (1.0 - min_lr_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress))
+    return [float(base) * mult for base in base_lrs]
+
+
 def train_stage1(args: argparse.Namespace) -> dict:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
+    if args.resume and args.init_from:
+        raise ValueError("--resume 与 --init-from 互斥：前者续训优化器，后者只热启权重并重置训练状态")
+    if args.mode == "distill" and not args.teacher_ckpt:
+        raise ValueError("--mode distill 需要 --teacher-ckpt")
 
     device = torch.device("cuda" if (torch.cuda.is_available() and not args.cpu) else "cpu")
     use_amp = (device.type == "cuda") and (not args.no_amp)
@@ -109,27 +150,61 @@ def train_stage1(args: argparse.Namespace) -> dict:
         val_shards = list(train_shards[:1])
         print("[提示] 未找到 val_*.npz，使用首个 train 分片作为 smoke 验证集。", flush=True)
 
-    model = RiichiDecisionNetV3().to(device)
+    model_cls = RiichiDecisionTeacherV3 if args.mode == "teacher" else RiichiDecisionNetV3
+    model = model_cls().to(device)
     tot_p, _ = count_parameters(model)
-    print(f"RiichiDecisionNetV3 初始化完成 | 参数量: {tot_p / 1e6:.2f} M", flush=True)
+    print(f"{model_cls.__name__} 初始化完成 | mode={args.mode} | 参数量: {tot_p / 1e6:.2f} M", flush=True)
 
     last_ckpt = ckpt_dir / "last_v3_stage1.pt"
     best_ckpt = ckpt_dir / "best_v3_stage1.pt"
 
-    if args.v2_ckpt and not (args.resume and last_ckpt.exists()):
+    if args.v2_ckpt and not (args.resume and last_ckpt.exists()) and not args.init_from:
         info = load_v2_encoder_weights(model, args.v2_ckpt, strict=True)
         print(f"已热加载 V2 编码器权重: {args.v2_ckpt} | missing={len(info['missing_keys'])}", flush=True)
 
+    if args.init_from:
+        ck = torch.load(args.init_from, map_location=device)
+        state = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+        expected = model.state_dict()
+        usable = {k: v for k, v in state.items() if k in expected and tuple(v.shape) == tuple(expected[k].shape)}
+        ignored = sorted(set(state) - set(usable))
+        missing = sorted(set(expected) - set(usable))
+        if missing:
+            raise ValueError(f"--init-from 缺少学生模型权重键: {missing[:8]}")
+        model.load_state_dict(usable, strict=False)
+        print(
+            f"[init-from] 仅加载匹配权重 {len(usable)} 项 | 新优化器/global_step=0/best_val_loss=inf | ignored={ignored[:8]}",
+            flush=True,
+        )
+
+    teacher = None
+    if args.mode == "distill":
+        teacher = RiichiDecisionTeacherV3().to(device)
+        t_ck = torch.load(args.teacher_ckpt, map_location=device)
+        t_state = t_ck["model"] if isinstance(t_ck, dict) and "model" in t_ck else t_ck
+        t_missing = teacher.load_state_dict(t_state, strict=False).missing_keys
+        if t_missing:
+            raise ValueError(f"teacher checkpoint 不完整，缺少: {t_missing[:8]}")
+        teacher.eval()
+        for p in teacher.parameters():
+            p.requires_grad = False
+        print(f"Teacher 已加载并冻结: {args.teacher_ckpt}", flush=True)
+
     optimizer = _build_optimizer(model, lr=args.lr, opp_lr_scale=args.opp_lr_scale, weight_decay=args.weight_decay)
+    base_lrs = [float(g["lr"]) for g in optimizer.param_groups]
     scaler = torch.amp.GradScaler("cuda", enabled=True) if use_amp else None
 
     start_epoch = 0
     resume_shard_idx = 0
     global_step = 0
     best_val_loss = float("inf")
+    schedule_total_steps = 0
+    warmup_steps = 0
 
     if args.resume and last_ckpt.exists():
         ck = torch.load(last_ckpt, map_location=device)
+        if ck.get("mode", "student") != args.mode:
+            raise ValueError(f"resume mode 不匹配: checkpoint={ck.get('mode')} args={args.mode}")
         model.load_state_dict(ck["model"])
         optimizer.load_state_dict(ck["optimizer"])
         if scaler is not None and ck.get("scaler") is not None:
@@ -144,6 +219,22 @@ def train_stage1(args: argparse.Namespace) -> dict:
             best_val_loss = min(best_val_loss, best_prev)
         print(
             f"已恢复断点: epoch={start_epoch}, next_shard={resume_shard_idx}, step={global_step}, best_val={best_val_loss:.5f}",
+            flush=True,
+        )
+
+    if args.scheduler == "cosine":
+        steps_per_epoch = _estimate_epoch_optimizer_steps(train_shards, args.batch_size, args.grad_accum)
+        schedule_total_steps = (
+            int(args.total_train_steps)
+            if args.total_train_steps > 0
+            else steps_per_epoch * max(1, args.epochs)
+        )
+        if args.max_steps > 0 and args.total_train_steps <= 0:
+            schedule_total_steps = min(steps_per_epoch * max(1, args.epochs), int(args.max_steps))
+        schedule_total_steps = max(1, schedule_total_steps)
+        warmup_steps = int(round(schedule_total_steps * args.warmup_ratio))
+        print(
+            f"Scheduler=cosine | total_steps={schedule_total_steps} | warmup={warmup_steps} | min_lr_ratio={args.min_lr_ratio}",
             flush=True,
         )
 
@@ -170,7 +261,7 @@ def train_stage1(args: argparse.Namespace) -> dict:
         shard_order = list(train_shards)
         ep_rng.shuffle(shard_order)
 
-        ep_loss = ep_lp = ep_lt = ep_lw = ep_ls = 0.0
+        ep_loss = ep_lp = ep_lt = ep_lw = ep_ls = ep_lk = 0.0
         ep_n = 0
         start_sh = resume_shard_idx if epoch == start_epoch else 0
         resume_shard_idx = 0
@@ -202,10 +293,19 @@ def train_stage1(args: argparse.Namespace) -> dict:
                 b_yt = torch.from_numpy(arr["y_opp_tenpai"][idx]).float().to(device, non_blocking=True)
                 b_yw = torch.from_numpy(arr["y_opp_waits"][idx]).float().to(device, non_blocking=True)
                 b_kd = torch.from_numpy(arr["kyoku_delta_self"][idx]).float().to(device, non_blocking=True)
+                b_or = (
+                    torch.from_numpy(arr["oracle_feats"][idx]).float().to(device, non_blocking=True)
+                    if args.mode in ("teacher", "distill")
+                    else None
+                )
 
                 if use_amp:
                     with torch.amp.autocast("cuda", dtype=torch.float16):
-                        outs = model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg)
+                        outs = (
+                            model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg, oracle_feats=b_or)
+                            if args.mode == "teacher"
+                            else model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg)
+                        )
                         loss, parts = compute_stage1_loss(
                             outs, b_act, b_yt, b_yw, b_tp, b_kd,
                             w_policy=args.w_policy,
@@ -213,10 +313,24 @@ def train_stage1(args: argparse.Namespace) -> dict:
                             w_wait=args.w_wait,
                             w_score=args.w_score,
                         )
+                        if args.mode == "distill":
+                            with torch.no_grad():
+                                t_logits = teacher(
+                                    b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg,
+                                    oracle_feats=b_or,
+                                )[0]
+                            kl_loss = masked_policy_kl(outs[0], t_logits, b_lm, args.kl_temp)
+                            loss = loss + args.w_kl * kl_loss
+                            parts["loss_kl"] = float(kl_loss.detach().item())
+                            parts["loss"] = float(loss.detach().item())
                         scaled_loss = loss / args.grad_accum
                     scaler.scale(scaled_loss).backward()
                 else:
-                    outs = model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg)
+                    outs = (
+                        model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg, oracle_feats=b_or)
+                        if args.mode == "teacher"
+                        else model(b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg)
+                    )
                     loss, parts = compute_stage1_loss(
                         outs, b_act, b_yt, b_yw, b_tp, b_kd,
                         w_policy=args.w_policy,
@@ -224,10 +338,27 @@ def train_stage1(args: argparse.Namespace) -> dict:
                         w_wait=args.w_wait,
                         w_score=args.w_score,
                     )
+                    if args.mode == "distill":
+                        with torch.no_grad():
+                            t_logits = teacher(
+                                b_sp, b_af, b_lm, b_rt, b_rm, b_tp, b_og, b_tg,
+                                oracle_feats=b_or,
+                            )[0]
+                        kl_loss = masked_policy_kl(outs[0], t_logits, b_lm, args.kl_temp)
+                        loss = loss + args.w_kl * kl_loss
+                        parts["loss_kl"] = float(kl_loss.detach().item())
+                        parts["loss"] = float(loss.detach().item())
                     (loss / args.grad_accum).backward()
 
                 accum_cnt += 1
                 if accum_cnt >= args.grad_accum:
+                    if args.scheduler == "cosine":
+                        lrs = _scheduled_lrs(
+                            base_lrs, global_step + 1, schedule_total_steps,
+                            warmup_steps, args.min_lr_ratio,
+                        )
+                        for group, lr in zip(optimizer.param_groups, lrs):
+                            group["lr"] = lr
                     if use_amp:
                         scaler.unscale_(optimizer)
                         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -247,6 +378,7 @@ def train_stage1(args: argparse.Namespace) -> dict:
                 ep_lt += parts["loss_tenpai"] * bs
                 ep_lw += parts["loss_wait"] * bs
                 ep_ls += parts["loss_score"] * bs
+                ep_lk += parts.get("loss_kl", 0.0) * bs
 
                 if args.max_steps > 0 and global_step >= args.max_steps:
                     stop_early = True
@@ -254,6 +386,13 @@ def train_stage1(args: argparse.Namespace) -> dict:
 
             # 处理尾批未满的梯度累积
             if accum_cnt > 0:
+                if args.scheduler == "cosine":
+                    lrs = _scheduled_lrs(
+                        base_lrs, global_step + 1, schedule_total_steps,
+                        warmup_steps, args.min_lr_ratio,
+                    )
+                    for group, lr in zip(optimizer.param_groups, lrs):
+                        group["lr"] = lr
                 if use_amp:
                     scaler.unscale_(optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -284,6 +423,7 @@ def train_stage1(args: argparse.Namespace) -> dict:
                         "next_shard_idx": last_next_sh,
                         "global_step": global_step,
                         "best_val_loss": best_val_loss,
+                        "mode": args.mode,
                     },
                     last_ckpt,
                 )
@@ -293,7 +433,9 @@ def train_stage1(args: argparse.Namespace) -> dict:
                 denom = max(ep_n, 1)
                 print(
                     f"Epoch {epoch + 1} | shard {sh_i + 1}/{len(shard_order)} | step={global_step} | "
-                    f"loss={ep_loss / denom:.4f} (p={ep_lp / denom:.4f}, t={ep_lt / denom:.4f}, w={ep_lw / denom:.4f}, s={ep_ls / denom:.4f}) | {el:.2f} min",
+                    f"loss={ep_loss / denom:.4f} (p={ep_lp / denom:.4f}, t={ep_lt / denom:.4f}, w={ep_lw / denom:.4f}, s={ep_ls / denom:.4f}"
+                    + (f", kl={ep_lk / denom:.4f}" if args.mode == "distill" else "")
+                    + f") | lr={optimizer.param_groups[0]['lr']:.6g} | {el:.2f} min",
                     flush=True,
                 )
 
@@ -323,7 +465,13 @@ def train_stage1(args: argparse.Namespace) -> dict:
         if val_res["loss"] < best_val_loss:
             best_val_loss = val_res["loss"]
             torch.save(
-                {"model": model.state_dict(), "val_res": val_res, "epoch": epoch, "global_step": global_step},
+                {
+                    "model": model.state_dict(),
+                    "val_res": val_res,
+                    "epoch": epoch,
+                    "global_step": global_step,
+                    "mode": args.mode,
+                },
                 best_ckpt,
             )
             print(f"  [新最佳] 已保存 {best_ckpt.name} (val_loss={best_val_loss:.4f})", flush=True)
@@ -338,6 +486,7 @@ def train_stage1(args: argparse.Namespace) -> dict:
                 "next_shard_idx": last_next_sh,
                 "global_step": global_step,
                 "best_val_loss": best_val_loss,
+                "mode": args.mode,
             },
             last_ckpt,
         )
@@ -348,9 +497,18 @@ def train_stage1(args: argparse.Namespace) -> dict:
     summary = {
         "device": str(device),
         "params_m": round(tot_p / 1e6, 3),
+        "mode": args.mode,
         "global_step": global_step,
         "best_val_loss": best_val_loss,
         "train_total_minutes": round((time.time() - t_start) / 60.0, 2),
+        "scheduler": args.scheduler,
+        "schedule_total_steps": schedule_total_steps,
+        "warmup_steps": warmup_steps,
+        "min_lr_ratio": args.min_lr_ratio if args.scheduler == "cosine" else None,
+        "final_lrs": [float(g["lr"]) for g in optimizer.param_groups],
+        "init_from": args.init_from or None,
+        "kl_temp": args.kl_temp if args.mode == "distill" else None,
+        "w_kl": args.w_kl if args.mode == "distill" else None,
         "history": history,
     }
 
@@ -372,6 +530,12 @@ def train_stage1(args: argparse.Namespace) -> dict:
 
     report_path = ckpt_dir / "train_summary_v3_stage1.json"
     report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    if args.mode == "teacher" and best_ckpt.exists():
+        teacher_path = ckpt_dir / "teacher_v3_stage1.pt"
+        shutil.copy2(best_ckpt, teacher_path)
+        summary["teacher_checkpoint"] = str(teacher_path)
+        report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"Oracle Teacher 权重已另存: {teacher_path}", flush=True)
     print(f"\n训练结束，摘要已写入: {report_path}", flush=True)
     return summary
 
@@ -382,6 +546,15 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--local-cache-dir", type=str, default="", help="可选：将 Drive 分片缓存到本地 SSD 的目录")
     p.add_argument("--ckpt-dir", type=str, required=True, help="检查点与报告输出目录")
     p.add_argument("--v2-ckpt", type=str, default="", help="可选：V2 best_river_reader_static_v2.pt 路径")
+    p.add_argument("--init-from", type=str, default="", help="仅热启模型权重：新建优化器/epoch=0/steps=0/best_val_loss=inf")
+    p.add_argument("--mode", choices=["student", "teacher", "distill"], default="student")
+    p.add_argument("--teacher-ckpt", type=str, default="", help="mode=distill 时的1A Oracle Teacher checkpoint")
+    p.add_argument("--kl-temp", type=float, default=2.0)
+    p.add_argument("--w-kl", type=float, default=0.4)
+    p.add_argument("--scheduler", choices=["constant", "cosine"], default="constant")
+    p.add_argument("--warmup-ratio", type=float, default=0.05)
+    p.add_argument("--min-lr-ratio", type=float, default=0.05)
+    p.add_argument("--total-train-steps", type=int, default=0, help="cosine总步数覆盖；0自动按epochs×每轮优化步估算")
     p.add_argument("--epochs", type=int, default=2)
     p.add_argument("--freeze-opp-epochs", type=int, default=1, help="前 N Epoch 冻结 V2 opp_encoder")
     p.add_argument("--batch-size", type=int, default=512)
