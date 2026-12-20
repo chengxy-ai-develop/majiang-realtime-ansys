@@ -1,7 +1,7 @@
 # V3 Stage 1 正式 15,000 场训练方案与决策规范
 
 
-> **执行状态（2026-12-20 00:35）**：15k 提取 **已完成**（15,000 场 / 7,192,763 样本 / 59·8·8 分片 / 100.2 min），详见 [`V3_15K_EXTRACTION_REPORT.md`](V3_15K_EXTRACTION_REPORT.md) 与 [`V3_RESUME_HANDOFF.md`](V3_RESUME_HANDOFF.md)。**尚未开始训练**；Colab runtime 已删除以停止计费。重启后先恢复分片归档（temp.sh 链接见报告，过期则重提取），再执行本文件的 Phase 1A/1B。
+> **执行状态（2026-12-20 10:30）**：已按本计划完成 Phase 1A/1B、全量 test、V2 同测试基线、分支 B 低 LR 重试与 ONNX parity。工程红线与低 LR 候选的策略硬门槛通过；但该候选 wait Top-5 为 59.1670%，比 V2 基线低 0.15641 pp，**超出豁免允许的 0.15 pp 下限 0.006414 pp**，因此准确状态为 near-pass / **未正式全面通过验收**；详见 [`V3_FORMAL_15K_REPORT.md`](V3_FORMAL_15K_REPORT.md)。下文保留原始计划与门槛；实际结果、回退执行记录、seed 瑕疵与处置建议以新报告为准。
 
 - 编写日期：2026-12-19
 - 适用分支与代码：`feat/decision-v3`（不改代码，完全基于现有 `training/train_v3_stage1.py`、`training/eval_v3.py`、`training/export_v3_onnx.py` 执行）
