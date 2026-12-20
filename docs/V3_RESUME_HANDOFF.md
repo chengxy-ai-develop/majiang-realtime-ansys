@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 19:56（Asia/Shanghai）
+> 更新时间：2026-12-20 20:49（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -247,3 +247,11 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - 预期Epoch2训练到约20:59–21:00、全量val到约21:06。下一轮继续每5-10min查 `/content/m2a/stage1a_teacher/train_1a.log`；完成时确认summary JSON已写（脚本结束时生成含history/test? skip-test）。随后立即打包回传 `teacher_v3_stage1.pt`（约43MB，由best复制）、`train_summary_v3_stage1.json`、完整`train_1a.log`并核SHA256，再跑全量分源test评估：
   `eval_v3.py --ckpt /content/m2a/stage1a_teacher/teacher_v3_stage1.pt --data-dir /content/v3_m2_combined --split test --report-by-source --out-json /content/m2a/stage1a_teacher/eval_test_teacher_by_source.json`
   这会评估约1.406M条test（两源），耗时预计几分钟。只有通过Gemini门槛top1 tenhou≥74.5%、illegal0、AUC≥.9630（<73%止损）才进1B；1B前另需备份正式Teacher到外部且确认路径不是smoke。
+
+### 7.11 round13暂停交接（用户明确要求“完成手头工作以后停下，说明进展并保存状态”）
+
+- **按用户要求停止Agent继续操作；未发出停止训练/断开runtime/删除文件命令。** 当前正式1A Epoch2后台T4训练是在跑的；如需用户自己看，Chrome当前是原Colab notebook，右侧可能显示Resources面板（Alt? 点底部Terminal可再打开）。我们停止时未取得结束确认，故**绝不能把1A报成已完成**。
+- 最后成功观测（20:38:01本地=UTC12:38:01）：PID28104在跑，GPU1169MiB/97%；`Epoch2 shard80/116 step18951 loss1.6378(p.7267,t.1475,w.2239,s.0600) lr5.61148e-05 48.12min`。Loss从shard5 1.6481平滑降，无NaN/异常；每片约0.6min。预计Epoch2训练总约70min（~21:03UTC+8），加val约6.5min至约21:10；只是外推。20:48截图显示Resources面板仍Active GPU RAM1.1/15GB（统计截至约20:43），顶部T4 High-RAM green check。
+- 20:48时CUA点击 `Terminal`/底部Terminal未成功切回（可能Chrome失焦或多终端状态）；不要在恢复时盲按。第一动作建议cua getCapabilities→getApp Chrome→ch8.activate若需要→观察截图，或刷新Files面板查看 `/content/m2a/stage1a_teacher/train_summary_v3_stage1.json`与`teacher_v3_stage1.pt`是否已生成（每piece ~0.6min，当前真实时间可能已超过完成点）。若训练仍运行，只读查询日志，不重复启动。若runtime已断开：先看是否可Reconnect保留/content；若新runtime丢失，本地有Ep1备份+GitHub临时release17assets，只能重建；不要编造续训成功。
+- 本次暂停保存内容：`docs/V3_M2A_STAGE1A_RUN_REPORT.md`新增§5暂停快照；`docs/V3_RESUME_HANDOFF.md`与根`TASK_HANDOFF.md`同步；提交见最新git log。本地证据 `_artifacts/v3_m2_stage1a/`：ep1备份tar、解压权重/日志/gate。GitHub临时release `m2-data-transfer-20261220`（id489840878）仍有17assets（旧天凤8卷+新雀魂9卷+base权重），**未删除**，供runtime若丢失重建；训练成功后记得最终清理。
+- 恢复后工作清单（顺序）：①只读确认1A Epoch2/最终summary；②立即下载正式`teacher_v3_stage1.pt`+完整`train_1a.log`+summary到本机新目录并核SHA256（使用新唯一名，Files右键Refresh后下载）；③全量双源test eval，保存JSON： `cd /content/majiang-realtime-ansys && python3 -u training/eval_v3.py --ckpt /content/m2a/stage1a_teacher/teacher_v3_stage1.pt --data-dir /content/v3_m2_combined --split test --report-by-source --out-json /content/m2a_stage1a_teacher/eval_test_teacher_by_source.json > .../eval_test_teacher.log 2>&1`；④按Gate判断（天凤top1≥74.5%，<73止损；illegal0；AUC≥.9630；同时看雀魂/aka5/near_tenpai/防守）；⑤通过后再与Gemini确认/启动1B（单独Session预算，Runbook§4.3，Ep1强制外部备份ep1_frozen_best与last129MB）。**当前1B未启动，目标未完成，goal保持active。**

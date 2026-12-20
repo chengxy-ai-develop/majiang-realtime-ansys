@@ -1,6 +1,6 @@
 # V3 M2-A 正式 1A Oracle Teacher 运行报告
 
-> 状态：**RUNNING Epoch 2**（2026-12-20 19:50 Epoch 1已训练并验证完毕、best已备份；当前1A尚未全部结束，本文件不是最终训练结果）。
+> 状态：**Epoch 2训练中；按用户要求于20:48暂停Agent监控/新工作，未终止Colab训练**（Epoch1已于19:50训练并验证完毕、best已外部备份；恢复后先检查Epoch2是否自然完成，本文件尚不是最终训练结果）。
 
 ## 1. 开跑前数据与门禁
 
@@ -46,3 +46,13 @@
 - **Ep1权重已立即锁定**：Colab `/content/m2a/stage1a_teacher/ep1_best.pt`及 `/content/m2a_stage1a_ep1_best.pt`，**43,313,186 bytes，SHA-256 `10fa45abaf4fa941df600c3eeb0bbfe6bf91ee71ee1efeead355a81c131a92b7`**。
 - **已外传本机**：首次尝试覆盖旧名下载失败（Colab Files TypeError Failed to fetch），temp.sh重试8次均500、file.io/litterbox不可用；最后在Colab Files面板右键Refresh后发现新文件、下载原始唯一名 `m2a_stage1a_ep1_backup.tar.gz`（40,138,456 bytes）成功，保存 `_artifacts/v3_m2_stage1a/m2a_stage1a_ep1_backup.tar.gz`（归档SHA-256 `8a607e0997a34e8264ce1db3e333701abd6f1053d9a7458ae25e1fed3b97d1a1`）。解压到 `_artifacts/v3_m2_stage1a/ep1/`，内含ep1权重、到Epoch1结束附近的`train_1a.log`快照、放行gate的eval JSON/log；本地重新计算ep1权重SHA-256与Colab一致，满足“Ep1外部备份”要求。
 - 19:50日志已进入 `--- Epoch 2/2 | opp_frozen=True | trainable=5.65M ---`（Teacher全程冻结读河是预期配置）。Epoch2 仍需约70min训练+6.5min验证，之后跑全量分源test评估。
+
+## 5. 20:48暂停交接（用户要求保存状态后停止）
+
+- **停止原因是用户要求暂停，不是训练报错**。最后一次成功读到的训练日志（20:38:01本地，UTC12:38:01）：
+  - `PID 28104 python3 -u training/train_v3_stage1.py ...`存在，GPU显存1169MiB、util97%。
+  - `Epoch 2 | shard 80/116 | step=18951 | loss=1.6378 (p=.7267,t=.1475,w=.2239,s=.0600) | lr=5.61148e-05 | 48.12 min`（Epoch2内已跑48.12min；分段loss从shard5 1.6481逐步降至1.6378，均有限；每片约0.6min，直线外推Epoch2训练约70min、再val约6.5min）。
+- 20:48尝试最后一次读取时，Chrome Colab右侧从Terminal切到了Resources面板，CUA点击Terminal标签/重开终端暂未切回；截图Resources显示该GPU runtime活跃且GPU RAM1.1/15GB（统计截至约20:43）。**未观察到错误/NaN/退出，也未执行任何停止、断开或删除runtime操作；后台nohup训练应仍在运行。**
+- 下次继续的第一步（只读检查）：确认 `cua.getCapabilities`/Chrome窗口，可能需要`ch8.activate()`恢复前台；若终端显示Resources点`Terminal`标签或关闭面板后点底部Terminal，等待连接/按Ctrl+L；不要在未确认前重启训练。也可用Colab Files刷新看`m2a/stage1a_teacher/train_summary_v3_stage1.json`/`teacher_v3_stage1.pt`是否出现。若runtime仍在，应已自然跑到Epoch2结束；若已断连且/content丢失，则本地只有Ep1备份+完整数据在临时GitHub release；可重新下载并从0/或找不到Ep1外部续训标准入口时重跑（不要假装resume成功）。
+- 若Epoch2已完成：`train_summary_v3_stage1.json`应含两轮history、global_step≈22468、best_val_loss与mode teacher；`teacher_v3_stage1.pt`应由best复制。立即打包下载`teacher_v3_stage1.pt`/完整`train_1a.log`/summary（新唯一文件名，Files右键Refresh后下载；已证明原始唯一名可下，覆盖旧名易Failed to fetch），核SHA256；然后全量分源test eval（见handoff下一条命令）并按Gemini门槛决定1B。
+- 本地已保存的Epoch1保险不变：`_artifacts/v3_m2_stage1a/m2a_stage1a_ep1_backup.tar.gz`（40,138,456 bytes，SHA256`8a607e09...d1a1`）及解压目录ep1；Ep1权重SHA256`10fa45...a92b7`。Git最新已提交状态为`ae51fe2`（本次暂停记录另commit）。
