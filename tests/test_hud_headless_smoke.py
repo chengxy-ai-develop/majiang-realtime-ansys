@@ -89,3 +89,27 @@ def test_main_hud_headless_v3_smoke(monkeypatch, tmp_path):
             pass
         win.close()
         app.processEvents()
+
+
+def test_snapshot_report_serializes_river_sets():
+    pytest.importorskip("PySide6")
+    if str(HUD_DIR) not in sys.path:
+        sys.path.insert(0, str(HUD_DIR))
+
+    import main_hud
+
+    payload = {
+        "report": {
+            "opponents": {
+                "right": {"river_set": {27, 2, 26}},
+                "left": {"river_set": set()},
+            }
+        }
+    }
+    text = json.dumps(
+        payload, ensure_ascii=False, default=main_hud._snapshot_json_default
+    )
+    assert json.loads(text)["report"]["opponents"]["right"]["river_set"] == [2, 26, 27]
+    assert json.loads(text)["report"]["opponents"]["left"]["river_set"] == []
+    with pytest.raises(TypeError):
+        main_hud._snapshot_json_default(object())

@@ -1,5 +1,12 @@
 # V3 决策模型 HUD 接入说明（T6）
 
+## 0. 当前发布状态（2026-12-20 15:45 更新）
+
+- 本机 HUD 目录已放入正式 15k **Stage 1 条件发布版（Conditional Release）**：`decision_v3_stage1.onnx`，43,465,965 bytes，SHA-256 `dafa317788437f130634ff7690f56599b67f32fe57e9866aaf585e4e31ea69e1`。它会在下一次启动时优先自动加载（`Risk:V3-CPU`；有 DirectML 时可为 `V3-DirectML`）。
+- 依据：Gemini 桌面会话「立直麻将决策模型评审」在 2026-12-20 的独立裁决（`docs/V3_15K_DECISION_MEMO.md`）。低 LR 候选的 wait Top-5 `59.16698%` 仍比 V2 豁免线 `59.17339%` 低 `0.006414 pp`、绝对目标 60% 未达；选择它意味着**条件发布**，不是无保留全面达标。
+- 实机验证：两张真实 1920×1080 雀魂截图自动加载、V3 推荐、卡片概率/ΔQ、Top-1 金框、点击改牌约 13 ms 重算、MiniHudBar 与 `risk_summary` JSON 全部通过；全量测试 24 passed / 0 skipped。详情与证据索引见 `docs/V3_15K_HUD_RELEASE_REPORT.md`。
+- 实机另修复了 `save_snapshot()` 对报告中 `river_set` (`set`) 无法 JSON 序列化的问题：现在按稳定顺序写为列表，并新增回归测试；模型推理、特征或 UI 展示语义未改。
+
 ## 1. 模型放置位置与自动识别顺序
 
 将导出的 ONNX 文件放入 `riichi_tactical_hud/` 目录后，启动 `main_hud.py` 时按以下优先级自动加载：
@@ -41,3 +48,8 @@ HUD 界面变化：
 - **Q / V / aux_score 头尚未训练**：Stage 1 仅训练 37 维切牌策略头与三家辅助听牌/待牌头，`q`/`delta_q`/`v3_value`/`v3_aux_score` 当前为占位输出，待 Stage 2/3 离线强化学习与微调后再具决策参考意义。
 - **点数 / 本场 / 供托 OCR 尚未接入**：`vision_engine.py` 当前不提取四家点数，V3 观测自动回退至 `score_valid=False` 与平场默认值（25000）。
 - **动作空间边界**：当前 37 维动作空间仅覆盖切牌决策，吃/碰/杠/立直与食替（Kuikae）规则不在本模型动作空间内。
+
+## 5. 本地运行依赖备注
+
+- `rapidocr-onnxruntime` 是实际打开截图做 YOLO/OCR 分析所必需的。Python 3.13 暂无 1.3.20+ 发行版，需用 1.2.3；`requirements.txt` 已按 Python 版本声明兼容区间。仅运行不触达截图的逻辑单测不能替代真实截图回归。
+- 当前环境只有 CPU 版 `onnxruntime`，所以实机徽标是 `V3-CPU`；页面总耗时含 YOLO/OCR，不能拿它替代 ONNX 单次 CPU Batch=1 的 15.98 ms parity 延迟。

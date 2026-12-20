@@ -183,6 +183,13 @@ def risk_color_hex(pct: float) -> str:
     return "#FF2E54"      # 高危红
 
 
+def _snapshot_json_default(obj):
+    """将报告中的 set（如对手河牌 river_set）稳定转换为可写入复盘 JSON 的列表。"""
+    if isinstance(obj, (set, frozenset)):
+        return sorted(obj, key=str)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
 def tenpai_color_hex(pct: float) -> str:
     if pct < 30.0:
         return "#00D4FF"
@@ -898,7 +905,12 @@ class TacticalHudWindow(QMainWindow):
         if self.last_canvas is not None:
             cv2.imencode(".png", self.last_canvas)[1].tofile(str(snap_dir / "debug_boxes.png"))
         (snap_dir / "report.json").write_text(
-            json.dumps({"state": self.last_state, "report": self.last_report}, indent=2, ensure_ascii=False),
+            json.dumps(
+                {"state": self.last_state, "report": self.last_report},
+                indent=2,
+                ensure_ascii=False,
+                default=_snapshot_json_default,
+            ),
             encoding="utf-8",
         )
         self.lbl_status.setText(f"已归档复盘快照 -> snapshots/{snap_dir.name}")
