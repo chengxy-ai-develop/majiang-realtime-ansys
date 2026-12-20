@@ -1,6 +1,6 @@
 # V3 M2-A 正式 1A Oracle Teacher 运行报告
 
-> 状态：**RUNNING**（2026-12-20 18:33 Asia/Shanghai 已确认启动，后台T4训练中；本文件将在各阶段完成后更新，当前不是最终训练结果）。
+> 状态：**RUNNING Epoch 2**（2026-12-20 19:50 Epoch 1已训练并验证完毕、best已备份；当前1A尚未全部结束，本文件不是最终训练结果）。
 
 ## 1. 开跑前数据与门禁
 
@@ -38,3 +38,11 @@
 3. 两Epoch结束后第一时间归档`teacher_v3_stage1.pt`（约43MB）、`train_summary_v3_stage1.json`、`train_1a.log`，核对权重SHA-256；然后跑全量分源test评估`eval_test_teacher_by_source.json`。
 4. 1A→1B门禁：天凤全量test top1≥74.5%（<73止损不启动1B）、illegal_rate0、tenpai_auc_all≥.9630；同时检查雀魂test/aka5/near_tenpai与防守指标，不能只看总平均。
 5. 只有1A通过后才按Runbook §4.3启动1B蒸馏；目前**1B尚未启动**。
+
+## 4. Epoch 1完成记录与外部备份（19:50–19:55）
+
+- 训练全程 **116/116片**；最后一片日志 `step=11234 | loss=1.6570 (p=.7460,t=.1474,w=.2239,s=.0605) | lr=.000282105 | 70.04 min`，随后全量val到总时点76.55min（验证约6.5min）。全段loss/各分项有限，GPU稳定~97%util、显存约1.1–1.2GiB（周期监控），runtime顶部保持T4连接；终端面板偶发 `[disconnected]` 是前端终端socket断，重开Terminal并Ctrl+L即恢复，后台python（`pgrep` PID28104）持续训练、未重跑。
+- **全量val（1,456,052条双源验证集，val_max_samples=0）**：`val_loss=1.6474`、`top1=0.7242`、`top3=0.9554`、`illegal=0.0000`、`tenpai_auc=0.963051999347606`，日志标注`[新最佳] 已保存 best_v3_stage1.pt`。该val是混源合并验证集，不等同于最终两个独立test门槛；正式Top1/AUC最终裁决须待全量分源test。
+- **Ep1权重已立即锁定**：Colab `/content/m2a/stage1a_teacher/ep1_best.pt`及 `/content/m2a_stage1a_ep1_best.pt`，**43,313,186 bytes，SHA-256 `10fa45abaf4fa941df600c3eeb0bbfe6bf91ee71ee1efeead355a81c131a92b7`**。
+- **已外传本机**：首次尝试覆盖旧名下载失败（Colab Files TypeError Failed to fetch），temp.sh重试8次均500、file.io/litterbox不可用；最后在Colab Files面板右键Refresh后发现新文件、下载原始唯一名 `m2a_stage1a_ep1_backup.tar.gz`（40,138,456 bytes）成功，保存 `_artifacts/v3_m2_stage1a/m2a_stage1a_ep1_backup.tar.gz`（归档SHA-256 `8a607e0997a34e8264ce1db3e333701abd6f1053d9a7458ae25e1fed3b97d1a1`）。解压到 `_artifacts/v3_m2_stage1a/ep1/`，内含ep1权重、到Epoch1结束附近的`train_1a.log`快照、放行gate的eval JSON/log；本地重新计算ep1权重SHA-256与Colab一致，满足“Ep1外部备份”要求。
+- 19:50日志已进入 `--- Epoch 2/2 | opp_frozen=True | trainable=5.65M ---`（Teacher全程冻结读河是预期配置）。Epoch2 仍需约70min训练+6.5min验证，之后跑全量分源test评估。

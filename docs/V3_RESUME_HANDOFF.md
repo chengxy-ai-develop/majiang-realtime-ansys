@@ -1,6 +1,6 @@
 # 麻将 V3 项目交接 / 快速重启手册
 
-> 更新时间：2026-12-20 18:34（Asia/Shanghai）
+> 更新时间：2026-12-20 19:56（Asia/Shanghai）
 > **当前状态：用户已要求按原路线继续推进。Gemini 新裁决 `docs/V3_NEXT_STAGE_PLAN.md`：M1 Stage0点况OCR → M2扩量60k–80k+完整Oracle Guiding → M3 IQL+镜像牌局 → M4 PPO。M1代码/HUD闭环已实现并在两张真实盘面通过；Gemini复核 `docs/V3_M1_M2_REVIEW.md` **批准M1记为工程实现完成、统计验收暂缓，立即放行M2，HUD保持默认启用**。下一步先做M2-Wave1本地CPU代码（多源提取/去重、init-from、Cosine、Oracle Teacher/Distill），再开Colab M2-A 30k。**
 > 仓库：`C:\Users\chengxy\Desktop\我的小工具\mj-ai\majiang-realtime-ansys`，分支 `feat/decision-v3`。
 > **第一手详细报告：`majiang-realtime-ansys/docs/V3_FORMAL_15K_REPORT.md`（所有精确指标、门槛、实验瑕疵、产物校验以它为准）。**
@@ -237,3 +237,13 @@ python -u training/export_v3_onnx.py --ckpt <model.pt> --out <model.onnx> --repo
 - **正式1A于18:32左右启动**：后台nohup shell记录`FORMAL_1A_PID=28101`（ps显示为-bash包装，日志显示python子进程工作），`--ckpt-dir /content/m2a/stage1a_teacher --mode teacher --init-from /content/best_v3_stage1_model_only.pt --epochs2 --freeze-opp-epochs2 --batch512 --grad-accum2 --lr5e-4 --opp-lr-scale.005 --weight-decay1e-2 --scheduler cosine --warmup-ratio.05 --min-lr-ratio.05 --w-policy1.0 --w-tenpai1.5 --w-wait3.0 --w-score.3 --score-dropout.15 --val-max-samples0 --save-every-shards10 --log-every-shards5 --skip-test`，stdout/stderr → `/content/m2a/stage1a_teacher/train_1a.log`。**唯一调整log-every-shards5**。
 - 启动后约35s已确认：cuda/AMPTrue，teacher参数量10.80M；8oracle张量随机初始化/285匹配/新optimizer/step0/bestinf/ignored[]；Scheduler cosine total_steps22468 warmup1123 min_lr_ratio.05；Epoch1/2 opp_frozenTrue trainable5.65M；GPU显存1217MiB、util97%。日志正常，尚无5片进度行是正常（约几分钟一行）。详见新 `docs/V3_M2A_STAGE1A_RUN_REPORT.md`（状态RUNNING，后续更新）。
 - **下一轮首要**：`cua`读Chrome T4终端或发命令查看 `/content/m2a/stage1a_teacher/train_1a.log` tail、`pgrep -af train_v3_stage1.py`、nvidia-smi、runtime是否仍连。T4上次交互18:33。**不要重启/重复启动1A**；进程若因idle断开，先截图顶部状态确认，再在保留runtime/文件情况下Reconnect；若新runtime丢失/content，重新下载数据（GitHub release仍17assets）并从0重跑。Ep1完成必须立刻拷贝ep1_best并外传：可用Colab Files面板下载（如果大文件UI慢，写临时tar到/content后右键Download到本机Downloads，再复制到_artifacts）。训练约1.3h/epoch，总2.6h，上次启动18:32预期Ep1≈19:55、结束≈21:15（仅为粗估，以日志为准）。
+
+### 7.10 round12：正式1A Epoch1完成并已外传备份；Epoch2运行中
+
+- 训练从18:32到Ep1结束约70min训练+6.5min全量val：日志最终 `Epoch1 shard116/116 step11234 loss1.6570 lr.000282105 70.04min`；`>>> Epoch1 验证 (76.55min) | val_loss=1.6474 | top1=0.7242 | top3=.9554 | illegal0 | tenpai_auc=.963051999347606`，保存best。**混源val成绩不是最终独立test门槛，不能据此宣称通过1A。**
+- 19:50立刻复制锁定 `/content/m2a/stage1a_teacher/ep1_best.pt`与`/content/m2a_stage1a_ep1_best.pt`：43,313,186 bytes SHA256 `10fa45abaf4fa941df600c3eeb0bbfe6bf91ee71ee1efeead355a81c131a92b7`。已进入Epoch2 `opp_frozen=True trainable5.65M`（Teacher全程冻结正确）。
+- **外部备份成功**：tar `/content/m2a_stage1a_ep1_backup.tar.gz` 40,138,456 bytes，经Colab Files右键Refresh后下载原始唯一名成功→本机Downloads已复制 `_artifacts/v3_m2_stage1a/m2a_stage1a_ep1_backup.tar.gz`，归档SHA256 `8a607e0997a34e8264ce1db3e333701abd6f1053d9a7458ae25e1fed3b97d1a1`，解压 `_artifacts/v3_m2_stage1a/ep1/`含ep1_best、日志快照、gate json/log；本地ep1权重SHA与Colab一致。覆盖旧名`/content/m2a_smoke_logs.tar.gz`下载会TypeError Failed to fetch，temp.sh8次500，file.io/litterbox不可用；唯一原始新名可下载。以后大备份用新唯一名+右键Refresh再下载。
+- 监控方法：Chrome可能被Gemini抢前台，需要`ch8.activate()`才能cua.scroll/部分输入；终端面板可能显示disconnected但后台训练不受影响，点击右上面板x→点底部Terminal→等出现cursor→按Ctrl+L清屏，再用PowerShell Set-Clipboard写入命令→CUA Ctrl+Shift+V Enter（或Up Enter）。`pgrep -af train_v3_stage1.py`真实python PID28104，shell记录28101是包装。已多次确认GPU~97util显存~1.1-1.2GiB继续。别重启训练！
+- 预期Epoch2训练到约20:59–21:00、全量val到约21:06。下一轮继续每5-10min查 `/content/m2a/stage1a_teacher/train_1a.log`；完成时确认summary JSON已写（脚本结束时生成含history/test? skip-test）。随后立即打包回传 `teacher_v3_stage1.pt`（约43MB，由best复制）、`train_summary_v3_stage1.json`、完整`train_1a.log`并核SHA256，再跑全量分源test评估：
+  `eval_v3.py --ckpt /content/m2a/stage1a_teacher/teacher_v3_stage1.pt --data-dir /content/v3_m2_combined --split test --report-by-source --out-json /content/m2a/stage1a_teacher/eval_test_teacher_by_source.json`
+  这会评估约1.406M条test（两源），耗时预计几分钟。只有通过Gemini门槛top1 tenhou≥74.5%、illegal0、AUC≥.9630（<73%止损）才进1B；1B前另需备份正式Teacher到外部且确认路径不是smoke。
